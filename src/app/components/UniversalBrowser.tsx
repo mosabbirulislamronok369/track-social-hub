@@ -396,15 +396,44 @@ export default function UniversalBrowser() {
 
   async function syncWatchlistItem(item: ContentItem, type: ContentType, newStatus: ItemStatus) {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError) throw userError;
+      if (!user) throw new Error("Please login before adding items to your watchlist.");
+
       const contentId = getContentId(item, type);
-      const estimatedSeconds = resolveWatchTimeSeconds(item, type);
+      let estimatedSeconds = resolveWatchTimeSeconds(item, type);
+
+      // TMDB search results do not include the full movie runtime. Resolve it
+      // before saving the watchlist row so Dashboard can credit completion.
+      if (estimatedSeconds <= 0 && (type === "Movies" || type === "TV")) {
+        const freshSeconds = await fetchAccurateRuntimeSeconds(item, type);
+        if (freshSeconds > 0) {
+          estimatedSeconds = freshSeconds;
+          setRuntimeOverrides((current) => ({ ...current, [contentId]: freshSeconds }));
+        }
+      }
+
       let totalEpisodes = typeof item.episodes === "number" && item.episodes > 0 ? item.episodes : null;
       if (!totalEpisodes && type === "TV") totalEpisodes = await fetchAccurateEpisodeCount(item);
-      await supabase.from("watchlist_items").upsert({ user_id: user.id, content_id: contentId, category: type, title: item.title, image_url: item.image ?? null, status: newStatus, estimated_seconds: estimatedSeconds, total_episodes: totalEpisodes, updated_at: new Date().toISOString() }, { onConflict: "user_id,content_id" });
+
+      const { error: upsertError } = await supabase
+        .from("watchlist_items")
+        .upsert({
+          user_id: user.id,
+          content_id: contentId,
+          category: type,
+          title: item.title,
+          image_url: item.image ?? null,
+          status: newStatus,
+          estimated_seconds: estimatedSeconds,
+          total_episodes: totalEpisodes,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id,content_id" });
+
+      if (upsertError) throw upsertError;
     } catch (err) {
       console.error("Failed to sync watchlist item:", err);
+      throw err;
     }
   }
 
