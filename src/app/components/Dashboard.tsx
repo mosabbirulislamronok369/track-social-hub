@@ -21,6 +21,11 @@ import {
 import { fetchTodayQuranLog } from "../lib/quranTrack";
 import WatchTimeChart from "./WatchTimeChart";
 import { recordWatchActivity, type WatchActivity } from "../lib/watchActivity";
+import {
+  getYouTubePlaylistIdFromContentId,
+  markAllYouTubePlaylistVideosWatched,
+  markNextYouTubePlaylistVideo,
+} from "../lib/youtubePlaylistProgress";
 
 type Category = ActiveMediaCategory;
 
@@ -456,8 +461,13 @@ export default function Dashboard() {
 
   const markNextEpisode = useCallback(
     async (item: ContinueWatchingItem) => {
+      const isTrackedTv = item.category === "TV";
+      const playlistId = item.category === "YouTube"
+        ? getYouTubePlaylistIdFromContentId(item.contentId)
+        : null;
+      const isTrackedPlaylist = Boolean(playlistId && item.totalEpisodes);
       if (
-        item.category !== "TV" ||
+        (!isTrackedTv && !isTrackedPlaylist) ||
         !item.totalEpisodes ||
         item.totalEpisodes <= 0 ||
         markingEpisodeId === item.contentId
@@ -466,6 +476,30 @@ export default function Dashboard() {
       }
 
       setMarkingEpisodeId(item.contentId);
+
+      if (isTrackedPlaylist && playlistId) {
+        try {
+          await markNextYouTubePlaylistVideo(item.contentId, playlistId, item.title);
+          if (item.status === "watchlist") {
+            await recordWatchActivity({
+              eventType: "started",
+              contentId: item.contentId,
+              category: "YouTube",
+              title: item.title,
+              sourceKey: `started:${item.contentId}:${Date.now()}`,
+            });
+          }
+          await loadContinueWatching();
+          loadStats();
+        } catch (error) {
+          console.error("Failed to mark next playlist video:", error);
+          alert(error instanceof Error ? error.message : "Failed to mark the next playlist video.");
+          await loadContinueWatching();
+        } finally {
+          setMarkingEpisodeId(null);
+        }
+        return;
+      }
 
       const nextEpisode = Math.min(
         item.currentEpisode + 1,
@@ -706,6 +740,18 @@ eventType: "completed",
           throw new Error("Please login before updating this item.");
         }
 
+        // Playlist completion is derived from its per-video progress rows,
+        // not from the TV/movie runtime fallback.
+        const playlistId = item.category === "YouTube"
+          ? getYouTubePlaylistIdFromContentId(item.contentId)
+          : null;
+        if (newStatus === "completed" && playlistId && item.totalEpisodes) {
+          await markAllYouTubePlaylistVideosWatched(item.contentId, playlistId, item.title);
+          await loadContinueWatching();
+          loadStats();
+          return;
+        }
+
         // TMDB search does not include movie runtime. Resolve missing values
         // before marking complete, including items that were added earlier.
         const completionSeconds = newStatus === "completed"
@@ -842,6 +888,31 @@ eventType: "completed",
           if (deleteSessionsError) {
             throw deleteSessionsError;
           }
+        }
+
+        if (item.category === "YouTube") {
+          const { error: playlistProgressError } = await supabase
+            .from("youtube_playlist_progress")
+            .delete()
+            .eq("user_id", user.id)
+            .eq("content_id", item.contentId);
+          if (playlistProgressError) throw playlistProgressError;
+        }
+
+        if (item.category === "YouTube" && item.totalEpisodes) {
+          const { error: playlistProgressError } = await supabase
+            .from("youtube_playlist_progress")
+            .delete()
+            .eq("user_id", user.id)
+            .eq("content_id", item.contentId);
+          if (playlistProgressError) throw playlistProgressError;
+
+          const { error: playlistSessionsError } = await supabase
+            .from("watch_sessions")
+            .delete()
+            .eq("user_id", user.id)
+            .eq("content_id", item.contentId);
+          if (playlistSessionsError) throw playlistSessionsError;
         }
 
         const { error } = await supabase
@@ -983,7 +1054,7 @@ eventType: "completed",
               Watch Dashboard
             </h2>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-white/45">
-              Pick up where you left off, track episode progress, and see your
+              Pick up where you left off, track TV episodes and YouTube playlist videos, and see your
               watch activity at a glance.
             </p>
           </div>
@@ -1115,7 +1186,7 @@ eventType: "completed",
                 const isUpdating = updatingItemId === item.contentId;
                 const isMenuOpen = openMenuId === item.contentId;
 
-                const canQuickMark = item.category === "TV";
+                const canQuickMark = item.category === "TV" || (item.category === "YouTube" && hasEpisodes);
 
                 return (
                   <div
@@ -1199,7 +1270,7 @@ eventType: "completed",
                       {hasEpisodes && (
                         <>
                           <p className="mt-1 text-xs text-white/40">
-                            Ep {item.currentEpisode} / {item.totalEpisodes}
+                            {item.category === "YouTube" ? "Videos" : "Ep"} {item.currentEpisode} / {item.totalEpisodes}
                           </p>
 
                           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
@@ -1221,7 +1292,7 @@ eventType: "completed",
                               }}
                               className="mt-3 h-9 w-full rounded-xl bg-white text-xs font-bold text-black shadow-lg shadow-black/20 transition hover:-translate-y-0.5 hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                              {isMarking ? "Marking..." : "▶ Mark Next Episode"}
+                              {isMarking ? "Marking..." : item.category === "YouTube" ? "▶ Mark Next Video" : "▶ Mark Next Episode"}
                             </button>
                           )}
                         </>
@@ -1424,14 +1495,14 @@ eventType: "completed",
                     </div>
                     <p className="mt-3 text-sm text-white/60">
                       {selectedItem.currentEpisode} of{" "}
-                      {selectedItem.totalEpisodes} episodes watched
+                      {selectedItem.totalEpisodes} {selectedItem.category === "YouTube" ? "videos" : "episodes"} watched
                     </p>
                   </div>
                 ) : null}
 
                 {/* ACTIONS */}
                 <div className="mt-6 grid gap-2">
-                  {selectedItem.category === "TV" &&
+                  {(selectedItem.category === "TV" || selectedItem.category === "YouTube") &&
                   selectedItem.totalEpisodes ? (
                     <button
                       type="button"
@@ -1441,7 +1512,7 @@ eventType: "completed",
                     >
                       {markingEpisodeId === selectedItem.contentId
                         ? "Marking..."
-                        : "▶ Mark Next Episode"}
+                        : selectedItem.category === "YouTube" ? "▶ Mark Next Video" : "▶ Mark Next Episode"}
                     </button>
                   ) : null}
 

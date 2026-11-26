@@ -4,6 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import RatingStars from "./RatingStars";
 import EpisodeTracker from "./EpisodeTracker";
+import YouTubePlaylistTracker from "./YouTubePlaylistTracker";
+import {
+  fetchYouTubePlaylistVideos,
+  syncYouTubePlaylistVideosToDatabase,
+  markAllYouTubePlaylistVideosWatched,
+} from "../lib/youtubePlaylistProgress";
 import {
   fetchAllRatings,
   fetchRatingStats,
@@ -416,6 +422,23 @@ export default function UniversalBrowser() {
       let totalEpisodes = typeof item.episodes === "number" && item.episodes > 0 ? item.episodes : null;
       if (!totalEpisodes && type === "TV") totalEpisodes = await fetchAccurateEpisodeCount(item);
 
+      // A YouTube playlist is tracked as a collection of individual videos.
+      // Resolve all playlist items and real durations before creating the
+      // Dashboard row, so its progress and estimated watch time are accurate.
+      if (type === "YouTube" && item.youtubeUrlType === "playlist") {
+        const playlistId = String(item.id);
+        const playlistVideos = await fetchYouTubePlaylistVideos(playlistId);
+        if (playlistVideos.length === 0) {
+          throw new Error("This playlist has no accessible videos to add.");
+        }
+        await syncYouTubePlaylistVideosToDatabase(contentId, playlistId, playlistVideos);
+        totalEpisodes = playlistVideos.length;
+        estimatedSeconds = playlistVideos.reduce(
+          (sum, video) => sum + Math.max(0, Number(video.runtimeSeconds) || 0),
+          0,
+        );
+      }
+
       const { error: upsertError } = await supabase
         .from("watchlist_items")
         .upsert({
@@ -427,6 +450,9 @@ export default function UniversalBrowser() {
           status: newStatus,
           estimated_seconds: estimatedSeconds,
           total_episodes: totalEpisodes,
+          ...(type === "YouTube" && item.youtubeUrlType === "playlist" && newStatus === "completed"
+            ? { current_episode: totalEpisodes }
+            : {}),
           updated_at: new Date().toISOString(),
         }, { onConflict: "user_id,content_id" });
 
@@ -446,7 +472,11 @@ export default function UniversalBrowser() {
     setStatuses(nextStatuses);
     saveStoredStatuses(nextStatuses);
     try {
-      if (newStatus === "completed") await syncCompletedWatchTime(item, type);
+      if (newStatus === "completed" && type === "YouTube" && item.youtubeUrlType === "playlist") {
+        await markAllYouTubePlaylistVideosWatched(id, String(item.id), item.title);
+      } else if (newStatus === "completed") {
+        await syncCompletedWatchTime(item, type);
+      }
       await syncWatchlistItem(item, type, newStatus);
       setMenuOpen(null);
       setSelectedItem(null);
@@ -479,6 +509,14 @@ export default function UniversalBrowser() {
       if (!user) throw new Error("Please login before removing items.");
       await supabase.from("watchlist_items").delete().eq("user_id", user.id).eq("content_id", id);
       await supabase.from("watch_sessions").delete().eq("user_id", user.id).eq("content_id", id);
+      if (type === "YouTube" && item.youtubeUrlType === "playlist") {
+        const { error: progressDeleteError } = await supabase
+          .from("youtube_playlist_progress")
+          .delete()
+          .eq("user_id", user.id)
+          .eq("content_id", id);
+        if (progressDeleteError) throw progressDeleteError;
+      }
       setMenuOpen(null);
       setSelectedItem(null);
       window.dispatchEvent(new CustomEvent("universal-browser-status-changed", { detail: { contentId: id, type, title: item.title, status: null } }));
@@ -724,6 +762,7 @@ export default function UniversalBrowser() {
                         {item.rating != null && <span>⭐ {Number(item.rating).toFixed(1)}</span>}
                         {item.year && <span>{item.year}</span>}
                         {item.episodes && <span>{item.episodes} eps</span>}
+                        {contentType === "YouTube" && item.youtubeUrlType === "playlist" && item.metaCount != null && <span>{item.metaCount} videos</span>}
                       </div>
                       <p className="mt-4 text-xs text-white/40">Watch time: <span className="font-semibold text-white/70">{watchSeconds > 0 ? formatWatchTime(watchSeconds) : "N/A"}</span></p>
                       <div className="mt-3"><RatingStars value={ratings[contentId] ?? null} onRate={(v) => handleRateItem(item, contentType, v)} /></div>
@@ -734,7 +773,8 @@ export default function UniversalBrowser() {
                         ) : (
                           <button type="button" onClick={() => saveItemStatus(item, contentType, "watchlist")} className="h-11 rounded-xl bg-white font-semibold text-black hover:bg-white/90">+ Add to Watchlist</button>
                         )}
-                        <button type="button" onClick={() => setSelectedItem(item)} className="h-11 rounded-xl border border-white/10 bg-white/5 font-semibold text-white hover:bg-white/10">Details</button>
+                        <button type="button" onClick={() => setSelectedItem(item)} className="h-11 rounded-xl border border-white/10 bg-white/5 font-semibold text-white hover:bg-white/10">{contentType === "YouTube" && item.youtubeUrlType === "playlist" ? "Manage Videos" : "Details"}</button>
+                        {contentType === "YouTube" && item.youtubeUrlType === "playlist" && <a href={`https://www.youtube.com/playlist?list=${encodeURIComponent(String(item.id))}`} target="_blank" rel="noopener noreferrer" className="flex h-10 items-center justify-center rounded-xl border border-red-400/20 bg-red-500/10 text-sm font-semibold text-red-200 hover:bg-red-500/15">Open Playlist ↗</a>}
                         {status && <button type="button" onClick={() => removeItem(item, contentType)} className="h-11 rounded-xl border border-red-400/30 bg-red-500/10 font-semibold text-red-300">🗑 Remove</button>}
                       </div>
                     </div>
@@ -783,6 +823,18 @@ export default function UniversalBrowser() {
                 <p className="mt-6 text-sm text-white/60">{selectedItem.synopsis || "No description available."}</p>
                 {contentType === "TV" && (
                   <EpisodeTracker contentId={getContentId(selectedItem, contentType)} category={contentType} tmdbId={selectedItem.id} fallbackRuntimeMinutes={resolveFallbackRuntimeMinutes(selectedItem)} />
+                )}
+                {contentType === "YouTube" && selectedItem.youtubeUrlType === "playlist" && getStatus(selectedItem, contentType) && (
+                  <YouTubePlaylistTracker
+                    contentId={getContentId(selectedItem, contentType)}
+                    playlistId={String(selectedItem.id)}
+                    playlistTitle={selectedItem.title}
+                  />
+                )}
+                {contentType === "YouTube" && selectedItem.youtubeUrlType === "playlist" && !getStatus(selectedItem, contentType) && (
+                  <p className="mt-6 rounded-xl border border-purple-400/20 bg-purple-500/10 p-4 text-sm text-purple-100/80">
+                    Add this playlist to your Watchlist first. Then open Manage Videos to mark each video and track progress on the Dashboard.
+                  </p>
                 )}
                 <button type="button" onClick={() => setSelectedItem(null)} className="mt-6 w-full rounded-xl bg-white py-3 font-semibold text-black">Close</button>
               </div>
