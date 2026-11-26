@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { supabase } from "../lib/supabase";
 import {
@@ -173,6 +174,14 @@ function getPlaceholderImage() {
   return "https://placehold.co/600x900/111827/ffffff?text=No+Image";
 }
 
+function getSupabaseErrorMessage(error: unknown, fallback: string) {
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
 export default function Dashboard() {
   const [stats, setStats] = useState<Stats>(emptyStats);
   const [loading, setLoading] = useState(true);
@@ -199,6 +208,14 @@ export default function Dashboard() {
   const [activityError, setActivityError] = useState<string | null>(null);
   const [unreadActivities, setUnreadActivities] = useState(0);
   const [activityUserId, setActivityUserId] = useState<string | null>(null);
+  const activityTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activityPanelRef = useRef<HTMLDivElement | null>(null);
+  const [activityPanelPosition, setActivityPanelPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    listMaxHeight: number;
+  } | null>(null);
 
   const loadActivities = useCallback(async () => {
     setActivityLoading(true);
@@ -224,37 +241,103 @@ export default function Dashboard() {
       setUnreadActivities(list.filter((activity) => activity.actor_id !== user.id && new Date(activity.created_at).getTime() > lastSeen).length);
     } catch (error) {
       console.error("Failed to load public watch activities:", error);
-      setActivityError(error instanceof Error ? error.message : "Could not load activity feed.");
+      setActivityError(getSupabaseErrorMessage(error, "Could not load activity feed."));
     } finally {
       setActivityLoading(false);
     }
   }, []);
 
   const markActivitiesRead = useCallback(async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    const now = new Date().toISOString();
-    const { error } = await supabase.from("watch_activity_reads").upsert(
-      { user_id: user.id, last_seen_at: now },
-      { onConflict: "user_id" },
-    );
-    if (error) {
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      if (!user) return;
+
+      const { error } = await supabase.from("watch_activity_reads").upsert(
+        { user_id: user.id, last_seen_at: new Date().toISOString() },
+        { onConflict: "user_id" },
+      );
+      if (error) throw error;
+      setUnreadActivities(0);
+    } catch (error) {
       console.error("Failed to update activity read state:", error);
-      return;
+      setActivityError(getSupabaseErrorMessage(error, "Could not mark notifications as read."));
     }
-    setUnreadActivities(0);
   }, []);
 
+  const updateActivityPanelPosition = useCallback(() => {
+    const trigger = activityTriggerRef.current;
+    if (!trigger || typeof window === "undefined") return;
+
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(390, Math.max(220, window.innerWidth - 24));
+    const desiredListHeight = Math.min(520, Math.floor(window.innerHeight * 0.65));
+    const estimatedPanelHeight = desiredListHeight + 108;
+    const belowTop = rect.bottom + 8;
+    const top = belowTop + estimatedPanelHeight <= window.innerHeight - 12
+      ? belowTop
+      : Math.max(12, rect.top - estimatedPanelHeight - 8);
+    const left = Math.max(
+      12,
+      Math.min(rect.right - width, window.innerWidth - width - 12),
+    );
+    const listMaxHeight = Math.max(
+      120,
+      Math.min(desiredListHeight, window.innerHeight - top - 108),
+    );
+
+    setActivityPanelPosition({ top, left, width, listMaxHeight });
+  }, []);
+
+  // Keep state updates pure. The activity panel is rendered in a portal so
+  // parent overflow containers cannot clip it on desktop or mobile.
   const toggleActivityPanel = useCallback(() => {
-    setActivityOpen((open) => {
-      const next = !open;
-      if (next) {
-        void loadActivities();
-        void markActivitiesRead();
-      }
-      return next;
-    });
-  }, [loadActivities, markActivitiesRead]);
+    if (!activityOpen) updateActivityPanelPosition();
+    setActivityOpen(!activityOpen);
+  }, [activityOpen, updateActivityPanelPosition]);
+
+  useEffect(() => {
+    if (!activityOpen) return;
+
+    let cancelled = false;
+    const openActivityFeed = async () => {
+      await loadActivities();
+      if (!cancelled) await markActivitiesRead();
+    };
+
+    void openActivityFeed();
+    return () => {
+      cancelled = true;
+    };
+  }, [activityOpen, loadActivities, markActivitiesRead]);
+
+  useEffect(() => {
+    if (!activityOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (activityTriggerRef.current?.contains(target)) return;
+      if (activityPanelRef.current?.contains(target)) return;
+      setActivityOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActivityOpen(false);
+    };
+
+    updateActivityPanelPosition();
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", updateActivityPanelPosition);
+    window.addEventListener("scroll", updateActivityPanelPosition, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", updateActivityPanelPosition);
+      window.removeEventListener("scroll", updateActivityPanelPosition, true);
+    };
+  }, [activityOpen, updateActivityPanelPosition]);
 
   const loadQuran = useCallback(async () => {
     setQuranLoading(true);
@@ -822,10 +905,13 @@ eventType: "completed",
   return (
     <section className="relative w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* PREMIUM HERO HEADER */}
-      <div className="relative mb-8 overflow-hidden rounded-3xl border border-white/10 bg-white/[0.035] p-6 shadow-2xl shadow-black/20 backdrop-blur-xl sm:p-8">
-        <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[var(--accent)]/10 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 left-1/3 h-48 w-48 rounded-full bg-[var(--accent-2)]/10 blur-3xl" />
+      <div className={`relative mb-8 overflow-visible rounded-3xl border border-white/10 bg-white/[0.035] shadow-2xl shadow-black/20 backdrop-blur-xl ${activityOpen ? "z-50" : "z-0"}`}>
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl" aria-hidden="true">
+          <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[var(--accent)]/10 blur-3xl" />
+          <div className="absolute -bottom-24 left-1/3 h-48 w-48 rounded-full bg-[var(--accent-2)]/10 blur-3xl" />
+        </div>
 
+        <div className="relative z-10 p-6 sm:p-8">
         <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/55">
@@ -847,6 +933,7 @@ eventType: "completed",
 
           <div className="relative flex items-center gap-3 self-start sm:self-auto">
             <button
+              ref={activityTriggerRef}
               type="button"
               onClick={toggleActivityPanel}
               aria-label={`Notifications${unreadActivities ? `, ${unreadActivities} unread` : ""}`}
@@ -860,46 +947,6 @@ eventType: "completed",
                 </span>
               )}
             </button>
-
-            {activityOpen && (
-              <div className="absolute right-0 top-14 z-50 w-[min(92vw,390px)] overflow-hidden rounded-2xl border border-white/10 bg-[#11111b]/[.98] shadow-2xl shadow-black/50 backdrop-blur-2xl">
-                <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Watch Activity</h3>
-                    <p className="mt-0.5 text-[11px] text-white/40">Everyone’s public watch updates</p>
-                  </div>
-                  <button type="button" onClick={() => { void loadActivities(); void markActivitiesRead(); }} className="rounded-lg px-2 py-1 text-xs text-[var(--accent-2)] transition hover:bg-white/5">Refresh</button>
-                </div>
-                <div className="max-h-[min(65vh,520px)] overflow-y-auto">
-                  {activityLoading && activities.length === 0 ? (
-                    <div className="p-6 text-center text-sm text-white/45">Loading activity…</div>
-                  ) : activityError ? (
-                    <div className="p-5 text-center text-xs text-red-300">{activityError}<p className="mt-2 text-white/40">Run the included Supabase migration, then refresh.</p></div>
-                  ) : activities.length === 0 ? (
-                    <div className="p-6 text-center"><p className="text-sm font-semibold text-white/70">No activity yet</p><p className="mt-1 text-xs text-white/35">When people watch something, it will appear here.</p></div>
-                  ) : (
-                    activities.map((activity) => {
-                      const own = activity.actor_id === activityUserId;
-                      const verb = activity.event_type === "episode" ? `watched ${activity.category === "TV" ? "Episode" : "a video"}${activity.episode_number ? ` ${activity.episode_number}` : ""} of` : activity.event_type === "started" ? "started watching" : activity.event_type === "completed" ? "completed" : activity.event_type === "movie" ? "watched the movie" : activity.event_type === "watchlist" ? "added to watchlist" : "started rewatching";
-                      return (
-                        <div key={activity.id} className="flex gap-3 border-b border-white/[0.06] px-4 py-3 last:border-0 hover:bg-white/[0.035]">
-                          {activity.actor_avatar_url ? (
-                            <img src={activity.actor_avatar_url} alt="" className="h-9 w-9 shrink-0 rounded-full border border-white/10 object-cover" />
-                          ) : (
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--accent)]/40 to-[var(--accent-2)]/30 text-sm font-bold text-white">{(activity.actor_name || "U").slice(0, 1).toUpperCase()}</div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs leading-5 text-white/75"><span className="font-bold text-white">{own ? "You" : activity.actor_name}</span> {verb} <span className="font-semibold text-white">{activity.title}</span></p>
-                            <p className="mt-1 text-[10px] text-white/35">{new Date(activity.created_at).toLocaleString()}</p>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="border-t border-white/10 px-4 py-2 text-center text-[10px] text-white/30">Public activity · visible to all signed-in users</div>
-              </div>
-            )}
 
             <div className="grid grid-cols-2 gap-2 sm:min-w-[230px]">
             <div className="rounded-2xl border border-white/10 bg-black/20 px-4 py-3">
@@ -920,6 +967,7 @@ eventType: "completed",
             </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
 
@@ -1390,6 +1438,62 @@ eventType: "completed",
             </div>
           </div>
         </div>
+      )}
+      {activityOpen && typeof document !== "undefined" && createPortal(
+        <div
+          ref={activityPanelRef}
+          role="dialog"
+          aria-label="Watch activity notifications"
+          className="overflow-hidden rounded-2xl border border-white/10 bg-[#11111b]/[.98] shadow-2xl shadow-black/50 backdrop-blur-2xl"
+          style={{
+            position: "fixed",
+            top: activityPanelPosition?.top ?? 80,
+            left: activityPanelPosition?.left ?? 12,
+            width: activityPanelPosition?.width ?? "min(92vw, 390px)",
+            maxHeight: "calc(100vh - 24px)",
+            zIndex: 10000,
+          }}
+        >
+          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+            <div>
+              <h3 className="text-sm font-bold text-white">Watch Activity</h3>
+              <p className="mt-0.5 text-[11px] text-white/40">Everyone’s public watch updates</p>
+            </div>
+            <button type="button" onClick={() => void loadActivities()} className="rounded-lg px-2 py-1 text-xs text-[var(--accent-2)] transition hover:bg-white/5">Refresh</button>
+          </div>
+          <div
+            className="overflow-y-auto"
+            style={{ maxHeight: activityPanelPosition?.listMaxHeight ?? "min(65vh, 520px)" }}
+          >
+            {activityLoading && activities.length === 0 ? (
+              <div className="p-6 text-center text-sm text-white/45">Loading activity…</div>
+            ) : activityError ? (
+              <div className="p-5 text-center text-xs text-red-300">{activityError}<p className="mt-2 text-white/40">Check the watch_activities and watch_activity_reads tables and their read/write policies in Supabase, then use Refresh.</p></div>
+            ) : activities.length === 0 ? (
+              <div className="p-6 text-center"><p className="text-sm font-semibold text-white/70">No activity yet</p><p className="mt-1 text-xs text-white/35">When people watch something, it will appear here.</p></div>
+            ) : (
+              activities.map((activity) => {
+                const own = activity.actor_id === activityUserId;
+                const verb = activity.event_type === "episode" ? `watched ${activity.category === "TV" ? "Episode" : "a video"}${activity.episode_number ? ` ${activity.episode_number}` : ""} of` : activity.event_type === "started" ? "started watching" : activity.event_type === "completed" ? "completed" : activity.event_type === "movie" ? "watched the movie" : activity.event_type === "watchlist" ? "added to watchlist" : "started rewatching";
+                return (
+                  <div key={activity.id} className="flex gap-3 border-b border-white/[0.06] px-4 py-3 last:border-0 hover:bg-white/[0.035]">
+                    {activity.actor_avatar_url ? (
+                      <img src={activity.actor_avatar_url} alt="" className="h-9 w-9 shrink-0 rounded-full border border-white/10 object-cover" />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--accent)]/40 to-[var(--accent-2)]/30 text-sm font-bold text-white">{(activity.actor_name || "U").slice(0, 1).toUpperCase()}</div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs leading-5 text-white/75"><span className="font-bold text-white">{own ? "You" : activity.actor_name}</span> {verb} <span className="font-semibold text-white">{activity.title}</span></p>
+                      <p className="mt-1 text-[10px] text-white/35">{new Date(activity.created_at).toLocaleString()}</p>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <div className="border-t border-white/10 px-4 py-2 text-center text-[10px] text-white/30">Public activity · visible to all signed-in users</div>
+        </div>,
+        document.body,
       )}
     </section>
   );
