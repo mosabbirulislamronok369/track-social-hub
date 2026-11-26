@@ -42,8 +42,10 @@ export async function fetchTvSeasonEpisodes(
       ? Math.round(fallbackRuntimeMinutes * 60)
       : 0;
 
+  // The project already exposes this route at src/app/api/tmdb/tv-season/route.ts.
+  // Calling tv-season-episodes caused a 404 because that route does not exist.
   const res = await fetch(
-    `/api/tmdb/tv-season-episodes?id=${encodeURIComponent(String(tmdbId))}&season=${encodeURIComponent(String(seasonNumber))}&fallbackRuntime=${encodeURIComponent(String(fallbackSeconds))}`,
+    `/api/tmdb/tv-season?id=${encodeURIComponent(String(tmdbId))}&season=${encodeURIComponent(String(seasonNumber))}`,
     { cache: "no-store" },
   );
 
@@ -67,19 +69,22 @@ export async function fetchTvSeasonEpisodes(
       (ep) =>
         typeof ep.episodeNumber === "number" && ep.episodeNumber > 0,
     )
-    .map((ep, index: number) => ({
-      // 👇 এখানে index + 1 দেওয়া হলো যাতে সব এপিসোডের নম্বর ইউনিক হয়
-      episodeNumber: index + 1,
-      name:
-        typeof ep?.name === "string" && ep.name.trim()
-          ? ep.name
-          : `Episode ${index + 1}`,
-      runtimeSeconds:
-        typeof ep?.runtimeSeconds === "number" && ep.runtimeSeconds > 0
-          ? ep.runtimeSeconds
-          : fallbackSeconds,
-      airDate: typeof ep?.airDate === "string" ? ep.airDate : null,
-    }));
+    .map((ep) => {
+      // Keep TMDB's actual episode number; do not renumber based on array position.
+      const episodeNumber = Number(ep.episodeNumber);
+      return {
+        episodeNumber,
+        name:
+          typeof ep.name === "string" && ep.name.trim()
+            ? ep.name
+            : `Episode ${episodeNumber}`,
+        runtimeSeconds:
+          typeof ep.runtimeSeconds === "number" && ep.runtimeSeconds > 0
+            ? ep.runtimeSeconds
+            : fallbackSeconds,
+        airDate: typeof ep.airDate === "string" ? ep.airDate : null,
+      };
+    });
 }
 
 export async function fetchWatchedEpisodes(
@@ -99,7 +104,7 @@ export async function fetchWatchedEpisodes(
 
   if (error) {
     console.error("Failed to load watched episodes:", error);
-    return new Set();
+    throw error;
   }
 
   return new Set(
