@@ -108,6 +108,7 @@ async function readPlaylistRows(contentId: string, userId: string): Promise<Play
 async function snapshotFromRows(
   rows: PlaylistProgressRow[],
   userId: string,
+  contentId: string,
 ): Promise<YouTubePlaylistSnapshot> {
   const videos: YouTubePlaylistProgressVideo[] = rows.map((row) => {
     const runtimeSeconds = Math.max(0, Number(row.runtime_seconds) || 0);
@@ -200,7 +201,7 @@ export async function loadYouTubePlaylistProgress(
   const remoteVideos = await fetchYouTubePlaylistVideos(playlistId);
   await syncYouTubePlaylistVideosToDatabase(contentId, playlistId, remoteVideos);
   const rows = await readPlaylistRows(contentId, user.id);
-  return snapshotFromRows(rows, user.id);
+  return snapshotFromRows(rows, user.id, contentId);
 }
 
 export async function setYouTubePlaylistVideoWatched(
@@ -222,7 +223,7 @@ export async function setYouTubePlaylistVideoWatched(
   if (error) throw error;
 
   const rows = await readPlaylistRows(contentId, user.id);
-  const snapshot = await snapshotFromRows(rows, user.id);
+  const snapshot = await snapshotFromRows(rows, user.id, contentId);
   const video = rows.find((row) => row.video_id === videoId);
   if (watched && video) {
     await recordWatchActivity({
@@ -293,7 +294,7 @@ export async function markAllYouTubePlaylistVideosWatched(
     .eq("playlist_id", playlistId);
   if (error) throw error;
   const updatedRows = await readPlaylistRows(contentId, userId);
-  const snapshot = await snapshotFromRows(updatedRows, userId);
+  const snapshot = await snapshotFromRows(updatedRows, userId, contentId);
   if (snapshot.totalCount > 0) {
     await recordWatchActivity({
       eventType: "completed",
