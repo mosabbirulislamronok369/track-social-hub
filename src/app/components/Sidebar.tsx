@@ -13,7 +13,8 @@ export type SidebarSection =
   | "recommended"
   | "islamic"
   | "countdown"
-  | "favourites";
+  | "favourites"
+  | "books";
 
 type NavItem = {
   id: SidebarSection;
@@ -119,6 +120,15 @@ function IconCountdown() {
   );
 }
 
+function IconBooks() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]">
+      <path d="M4.5 5.5A2.5 2.5 0 017 3h12.5v16H7a2.5 2.5 0 01-2.5-2.5v-11z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M4.5 7H17M8 3v16M11 8.5h5M11 12h5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconFavourite() {
   return (
     <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]">
@@ -136,6 +146,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "recommended", label: "Recommended", icon: <IconGift /> },
   { id: "favourites", label: "Favourites", icon: <IconFavourite /> },
   { id: "watchlist", label: "Watchlist", icon: <IconWatchlist /> },
+  { id: "books", label: "Book Reading", icon: <IconBooks /> },
   { id: "ratings", label: "Ratings", icon: <IconRating /> },
   { id: "profile", label: "Profile", icon: <IconProfile /> },
   { id: "import", label: "Import", icon: <IconImport /> },

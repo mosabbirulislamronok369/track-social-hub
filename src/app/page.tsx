@@ -19,6 +19,7 @@ import EventCountdown from "./components/EventCountdown";
 import PrivateWatchlist from "./components/PrivateWatchlist";
 import IMDBImport from "./components/IMDBImport";
 import TMDBImport from "./components/TMDBImport";
+import BookLibrary from "./components/BookLibrary";
 
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
@@ -56,6 +57,8 @@ export default function Home() {
         return <UniversalBrowser />;
       case "watchlist":
         return <PrivateWatchlist />;
+      case "books":
+        return <BookLibrary />;
       case "favourites":
         return <FavouriteList />;
       case "ratings":
