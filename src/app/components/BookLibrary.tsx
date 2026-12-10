@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
+import QuranReader from "./QuranReader";
 
 type BookStatus = "to_read" | "reading" | "completed" | "on_hold";
 
@@ -67,6 +68,7 @@ export default function BookLibrary() {
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [activeTab, setActiveTab] = useState<"books" | "quran">("books");
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
@@ -422,15 +424,28 @@ export default function BookLibrary() {
           <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl">Book Reading</h1>
           <p className="mt-2 max-w-2xl text-sm text-white/45">Add your books, record every reading session, and follow your page-by-page progress.</p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateEditor}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-violet-950/30 transition hover:brightness-110"
-        >
-          <span className="text-lg leading-none">＋</span> Add Book
+        {activeTab === "books" && (
+          <button
+            type="button"
+            onClick={openCreateEditor}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-violet-950/30 transition hover:brightness-110"
+          >
+            <span className="text-lg leading-none">＋</span> Add Book
+          </button>
+        )}
+      </div>
+
+      <div className="inline-flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-1">
+        <button type="button" onClick={() => setActiveTab("books")} className={`rounded-lg px-5 py-2.5 text-sm font-bold transition ${activeTab === "books" ? "bg-violet-500 text-white shadow-lg shadow-violet-950/30" : "text-white/50 hover:bg-white/5 hover:text-white"}`}>
+          📚 My Books
+        </button>
+        <button type="button" onClick={() => setActiveTab("quran")} className={`rounded-lg px-5 py-2.5 text-sm font-bold transition ${activeTab === "quran" ? "bg-emerald-500 text-[#06130e] shadow-lg shadow-emerald-950/30" : "text-white/50 hover:bg-white/5 hover:text-white"}`}>
+          ۞ Read Quran
         </button>
       </div>
 
+      {activeTab === "books" ? (
+        <>
       {(error || notice) && (
         <div className={`rounded-xl border px-4 py-3 text-sm ${error ? "border-red-400/20 bg-red-400/10 text-red-200" : "border-emerald-400/20 bg-emerald-400/10 text-emerald-200"}`}>
           {error || notice}
@@ -602,6 +617,10 @@ export default function BookLibrary() {
             </div>
           </div>
         </div>
+      )}
+        </>
+      ) : (
+        <QuranReader />
       )}
     </div>
   );

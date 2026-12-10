@@ -20,6 +20,7 @@ import {
 } from "../lib/categories";
 import { fetchTodayQuranLog } from "../lib/quranTrack";
 import WatchTimeChart from "./WatchTimeChart";
+import ReadingDashboardStats from "./ReadingDashboardStats";
 import { recordWatchActivity, type WatchActivity } from "../lib/watchActivity";
 import {
   getYouTubePlaylistIdFromContentId,
@@ -1137,6 +1138,8 @@ eventType: "completed",
           </div>
         </div>
       </div>
+
+      <ReadingDashboardStats />
 
       {/* CONTINUE WATCHING */}
       {(continueWatchingLoading || continueWatching.length > 0) && (

@@ -18,6 +18,7 @@ import {
 } from "../lib/friends";
 import { fetchQuranLeaderboard } from "../lib/quranTrack";
 import { supabase } from "../lib/supabase";
+import ReadingLeaderboardPanel from "./ReadingLeaderboardPanel";
 
 type Scope = "global" | "friends";
 
@@ -243,6 +244,8 @@ export default function Leaderboard() {
             👥 Friends
           </button>
         </div>
+
+        <ReadingLeaderboardPanel scope={scope} />
 
         <div className="mb-8 flex flex-wrap gap-2">
           {CATEGORIES.map((cat) => (
