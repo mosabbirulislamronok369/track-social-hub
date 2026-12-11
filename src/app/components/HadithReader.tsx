@@ -33,6 +33,7 @@ type HadithDetail = {
   explanation?: string;
   hints?: string[];
   reference?: string;
+  referenceLanguage?: "bn" | "ar";
   translations?: string[];
 };
 
@@ -161,9 +162,22 @@ export default function HadithReader() {
     setLoadingDetail(true);
     setError("");
     try {
-      const query = new URLSearchParams({ language: "bn", id: item.id });
-      const detail = await requestJson<HadithDetail>(`${API}/hadeeths/one/?${query.toString()}`);
-      setSelected(detail);
+      const bnQuery = new URLSearchParams({ language: "bn", id: item.id });
+      const arQuery = new URLSearchParams({ language: "ar", id: item.id });
+      // HadeethEnc's non-Arabic response may omit the takhrij/reference field.
+      // Fetch Arabic metadata for the same API record and pair it with the Bengali text.
+      const [bengaliDetail, arabicDetail] = await Promise.all([
+        requestJson<HadithDetail>(`${API}/hadeeths/one/?${bnQuery.toString()}`),
+        requestJson<HadithDetail>(`${API}/hadeeths/one/?${arQuery.toString()}`).catch(() => null),
+      ]);
+      const bengaliReference = bengaliDetail.reference?.trim();
+      const arabicReference = arabicDetail?.reference?.trim();
+      setSelected({
+        ...bengaliDetail,
+        reference: bengaliReference || arabicReference || undefined,
+        referenceLanguage: bengaliReference ? "bn" : arabicReference ? "ar" : undefined,
+        attribution: bengaliDetail.attribution?.trim() || arabicDetail?.attribution?.trim() || undefined,
+      });
     } catch (loadError) {
       setError(errorText(loadError));
     } finally {
@@ -272,12 +286,14 @@ export default function HadithReader() {
               </div>
               {selected.grade && <span className="mt-3 inline-flex rounded-full border border-emerald-300/20 bg-emerald-300/10 px-3 py-1 text-[11px] font-bold text-emerald-100">API grade: {selected.grade}</span>}
               {!selected.grade && <span className="mt-3 inline-flex rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1 text-[11px] text-amber-100">এই response-এ grade দেওয়া নেই</span>}
-              {selected.attribution && <p className="mt-4 text-xs text-white/45">{selected.attribution}</p>}
+              {selected.attribution && <div className="mt-4 rounded-xl border border-emerald-200/10 bg-emerald-200/[0.04] p-3"><p className="text-[10px] font-bold uppercase tracking-[0.15em] text-emerald-100/55">বর্ণনাকারী / API attribution</p><p className="mt-1 text-sm leading-6 text-white/75">{selected.attribution}</p></div>}
               {selected.hadeeth && <div className="mt-4 rounded-xl border border-white/[0.07] bg-black/15 p-4 text-[15px] leading-8 text-white/85">{selected.hadeeth}</div>}
+              {selected.reference && <div className="mt-4 rounded-xl border border-amber-200/15 bg-amber-200/[0.045] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-100/75">মূল উৎস ও বিস্তারিত রেফারেন্স · Takhrij</p><span className="rounded-full border border-white/10 px-2 py-1 text-[9px] text-white/40">{selected.referenceLanguage === "ar" ? "Arabic source metadata" : "Bengali API metadata"}</span></div><p dir="auto" className="mt-2 whitespace-pre-line break-words text-sm leading-7 text-white/75">{selected.reference}</p></div>}
+              {!selected.reference && <div className="mt-4 rounded-xl border border-amber-200/10 bg-amber-200/[0.035] p-3 text-xs leading-6 text-amber-100/65">এই রেকর্ডের API response-এ বিস্তারিত takhrij/reference পাওয়া যায়নি। নিচের মূল HadeethEnc রেকর্ডে উৎসের তথ্য দেখুন; কোনো গ্রন্থ বা নম্বর অনুমান করে যোগ করা হয়নি।</div>}
               {selected.explanation && <div className="mt-4"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">ব্যাখ্যা</p><p className="mt-2 whitespace-pre-line text-sm leading-7 text-white/65">{selected.explanation}</p></div>}
               {Array.isArray(selected.hints) && selected.hints.length > 0 && <div className="mt-4"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">উপকারিতা / Points</p><ul className="mt-2 list-inside list-disc space-y-1 text-sm leading-6 text-white/65">{selected.hints.map((hint, index) => <li key={`${index}-${hint}`}>{hint}</li>)}</ul></div>}
               <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-                <span className="text-xs text-white/40">{selected.reference || "রেফারেন্সের বিস্তারিত HadeethEnc উৎসে দেখুন"} · পড়েছেন {selectedCount.toLocaleString("bn-BD")} বার</span>
+                <span className="text-xs text-white/40">HadeethEnc ID: {selected.id} · পড়েছেন {selectedCount.toLocaleString("bn-BD")} বার</span>
                 <div className="flex flex-wrap gap-2"><a href={selectedSourceUrl} target="_blank" rel="noreferrer" className="rounded-xl border border-white/10 px-4 py-2.5 text-xs font-bold text-white/65 hover:bg-white/5">মূল উৎস ↗</a><button type="button" onClick={() => markRead(selected.id)} className="rounded-xl bg-amber-300 px-4 py-2.5 text-xs font-black text-[#211606] transition hover:bg-amber-200">পড়া শেষ · Mark Read</button></div>
               </div>
             </>
