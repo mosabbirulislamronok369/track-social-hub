@@ -49,6 +49,7 @@ export default function QuranReader() {
   const [progress, setProgress] = useState<Record<string, AyahProgress>>({});
   const [metadataLoading, setMetadataLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
+  const [contentReloadKey, setContentReloadKey] = useState(0);
   const [savingAyahKey, setSavingAyahKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -130,7 +131,7 @@ export default function QuranReader() {
     return () => {
       active = false;
     };
-  }, [mode, selectedSurah, selectedJuz, translationKey, banglaNames, metadataLoading]);
+  }, [mode, selectedSurah, selectedJuz, translationKey, banglaNames, metadataLoading, contentReloadKey]);
 
   const uniqueReadCount = Object.keys(progress).length;
   const totalReadSessions = Object.values(progress).reduce(
@@ -223,6 +224,13 @@ export default function QuranReader() {
       </div>
 
       <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-emerald-200/55">Reader navigation</p>
+            <p className="mt-1 text-xs text-white/45">সুরা mode-এ একটি সুরা সম্পূর্ণ আলাদা করে পড়ুন; পারা mode-এ নির্বাচিত পারার আয়াতগুলো পড়ুন।</p>
+          </div>
+          <button type="button" onClick={() => { setError(""); setVerses([]); setContentReloadKey((value) => value + 1); }} className="rounded-lg border border-white/10 px-3 py-2 text-[10px] font-bold text-white/60 transition hover:bg-white/5">নির্বাচিত অংশ রিলোড</button>
+        </div>
         {metadataLoading ? (
           <p className="py-6 text-center text-sm text-white/45">কুরআনের সূচি ও বাংলা অনুবাদ লোড হচ্ছে…</p>
         ) : (

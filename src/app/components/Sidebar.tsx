@@ -14,7 +14,8 @@ export type SidebarSection =
   | "islamic"
   | "countdown"
   | "favourites"
-  | "books";
+  | "books"
+  | "ramadan";
 
 type NavItem = {
   id: SidebarSection;
@@ -137,6 +138,16 @@ function IconFavourite() {
   );
 }
 
+function IconRamadan() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]">
+      <path d="M19.2 14.7A8.2 8.2 0 019.3 4.8a8.5 8.5 0 109.9 9.9Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="m17.8 3.3.55 1.35 1.35.55-1.35.55-.55 1.35-.55-1.35-1.35-.55 1.35-.55.55-1.35Z" fill="currentColor" />
+      <path d="m7 17 .35.85.85.35-.85.35L7 19.4l-.35-.85-.85-.35.85-.35L7 17Z" fill="currentColor" />
+    </svg>
+  );
+}
+
 const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
   { id: "countdown", label: "Countdown", icon: <IconCountdown /> },
@@ -147,6 +158,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "favourites", label: "Favourites", icon: <IconFavourite /> },
   { id: "watchlist", label: "Watchlist", icon: <IconWatchlist /> },
   { id: "books", label: "Book Reading", icon: <IconBooks /> },
+  { id: "ramadan", label: "Ramadan Special", icon: <IconRamadan /> },
   { id: "ratings", label: "Ratings", icon: <IconRating /> },
   { id: "profile", label: "Profile", icon: <IconProfile /> },
   { id: "import", label: "Import", icon: <IconImport /> },

@@ -61,14 +61,18 @@ async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url, {
     method: "GET",
     headers: { Accept: "application/json" },
-    cache: "force-cache",
+    cache: "no-store",
   });
 
   if (!response.ok) {
     throw new Error(`Quran data request failed (${response.status}).`);
   }
 
-  return (await response.json()) as T;
+  const payload = (await response.json()) as T & { code?: number; status?: string };
+  if (typeof payload.code === "number" && payload.code !== 200) {
+    throw new Error(`Quran API returned ${payload.code}: ${payload.status || "request failed"}.`);
+  }
+  return payload as T;
 }
 
 export async function fetchQuranSurahs(): Promise<QuranSurah[]> {
@@ -168,22 +172,84 @@ function mergeAyahs(
   });
 }
 
+async function fetchSurahArabicAyahs(surahNumber: number): Promise<QuranCloudAyah[]> {
+  // Quran Cloud's Surah endpoint returns Surah metadata on the parent `data`
+  // object. Unlike the Juz endpoint, its individual ayah rows may not contain
+  // a nested `surah` object. Normalize that shape before merging translations.
+  const endpoints = [
+    `${QURAN_CLOUD_BASE}/surah/${surahNumber}/quran-uthmani`,
+    `${QURAN_CLOUD_BASE}/surah/${surahNumber}`,
+    `${QURAN_CLOUD_BASE}/surah/${surahNumber}/quran-simple`,
+  ];
+  let lastError: unknown;
+
+  type RawSurahAyah = Omit<QuranCloudAyah, "surah"> & {
+    surah?: QuranCloudAyah["surah"];
+  };
+  type SurahPayload = {
+    number?: number;
+    name?: string;
+    englishName?: string;
+    ayahs?: RawSurahAyah[];
+  };
+
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetchJson<ApiResponse<SurahPayload>>(endpoint);
+      const data = response.data;
+      const rawAyahs = data?.ayahs;
+      if (
+        !Array.isArray(rawAyahs) ||
+        rawAyahs.length === 0 ||
+        (data?.number != null && Number(data.number) !== surahNumber)
+      ) {
+        lastError = new Error(`The Quran API returned no verses for Surah ${surahNumber}.`);
+        continue;
+      }
+
+      const surahMeta: QuranCloudAyah["surah"] = {
+        number: surahNumber,
+        name: data?.name || `سورة ${surahNumber}`,
+        englishName: data?.englishName || `Surah ${surahNumber}`,
+      };
+      const normalized: QuranCloudAyah[] = rawAyahs.map((ayah) => ({
+        ...ayah,
+        surah: ayah.surah && Number(ayah.surah.number) === surahNumber
+          ? ayah.surah
+          : surahMeta,
+      }));
+
+      if (normalized.every((ayah) =>
+        typeof ayah.text === "string" &&
+        ayah.text.length > 0 &&
+        Number.isInteger(Number(ayah.numberInSurah)) &&
+        Number(ayah.numberInSurah) > 0
+      )) {
+        return normalized;
+      }
+      lastError = new Error(`The Quran API returned incomplete ayah data for Surah ${surahNumber}.`);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  const detail = lastError instanceof Error ? ` ${lastError.message}` : "";
+  throw new Error(`সুরা ${surahNumber}-এর আরবি আয়াত লোড করা যায়নি। API সংযোগ পরীক্ষা করে আবার চেষ্টা করুন.${detail}`);
+}
+
 export async function fetchSurahReadingContent(
   surahNumber: number,
   translationKey: string,
   banglaNames: Record<string, string>,
 ): Promise<QuranVerse[]> {
-  const [arabicResponse, translationBySurah] = await Promise.all([
-    fetchJson<ApiResponse<{ ayahs?: QuranCloudAyah[] }>>(
-      `${QURAN_CLOUD_BASE}/surah/${surahNumber}/quran-uthmani`,
-    ),
+  if (!Number.isInteger(surahNumber) || surahNumber < 1 || surahNumber > 114) {
+    throw new Error("সুরা নম্বর ১ থেকে ১১৪-এর মধ্যে হতে হবে।");
+  }
+
+  const [ayahs, translationBySurah] = await Promise.all([
+    fetchSurahArabicAyahs(surahNumber),
     fetchSurahTranslation(translationKey, surahNumber),
   ]);
-
-  const ayahs = arabicResponse.data?.ayahs;
-  if (!Array.isArray(ayahs)) {
-    throw new Error(`Could not load Arabic text for Surah ${surahNumber}.`);
-  }
 
   return mergeAyahs(
     ayahs,

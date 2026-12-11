@@ -20,6 +20,7 @@ import PrivateWatchlist from "./components/PrivateWatchlist";
 import IMDBImport from "./components/IMDBImport";
 import TMDBImport from "./components/TMDBImport";
 import BookLibrary from "./components/BookLibrary";
+import RamadanSpecial from "./components/RamadanSpecial";
 
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
@@ -59,6 +60,8 @@ export default function Home() {
         return <PrivateWatchlist />;
       case "books":
         return <BookLibrary />;
+      case "ramadan":
+        return <RamadanSpecial />;
       case "favourites":
         return <FavouriteList />;
       case "ratings":

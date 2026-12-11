@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import QuranReader from "./QuranReader";
+import HadithReader from "./HadithReader";
 
 type BookStatus = "to_read" | "reading" | "completed" | "on_hold";
 
@@ -68,7 +69,7 @@ export default function BookLibrary() {
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [activeTab, setActiveTab] = useState<"books" | "quran">("books");
+  const [activeTab, setActiveTab] = useState<"books" | "quran" | "hadith">("books");
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
@@ -442,6 +443,9 @@ export default function BookLibrary() {
         <button type="button" onClick={() => setActiveTab("quran")} className={`rounded-lg px-5 py-2.5 text-sm font-bold transition ${activeTab === "quran" ? "bg-emerald-500 text-[#06130e] shadow-lg shadow-emerald-950/30" : "text-white/50 hover:bg-white/5 hover:text-white"}`}>
           ۞ Read Quran
         </button>
+        <button type="button" onClick={() => setActiveTab("hadith")} className={`rounded-lg px-5 py-2.5 text-sm font-bold transition ${activeTab === "hadith" ? "bg-amber-300 text-[#201606] shadow-lg shadow-amber-950/20" : "text-white/50 hover:bg-white/5 hover:text-white"}`}>
+          📜 Hadith
+        </button>
       </div>
 
       {activeTab === "books" ? (
@@ -619,8 +623,10 @@ export default function BookLibrary() {
         </div>
       )}
         </>
-      ) : (
+      ) : activeTab === "quran" ? (
         <QuranReader />
+      ) : (
+        <HadithReader />
       )}
     </div>
   );
