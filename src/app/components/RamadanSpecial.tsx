@@ -2,15 +2,27 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { BANGLADESH_DISTRICTS, BANGLADESH_DIVISIONS } from "../lib/bangladeshDistricts";
+import { getUpazilasForDistrict, loadBangladeshUpazilas, type BangladeshUpazila } from "../lib/bangladeshUpazilas";
 
-type Timings = { Fajr: string; Maghrib: string; Sunrise?: string; Isha?: string };
+type Timings = { Fajr: string; Dhuhr: string; Asr: string; Maghrib: string; Isha: string; Sunrise?: string };
 type PrayerDay = { dateKey: string; timings: Timings; readable?: string };
 type PrayerBundle = { today: PrayerDay; tomorrow: PrayerDay };
-type SavedLocation = { divisionId?: string; districtEn?: string };
+type SavedLocation = { divisionId?: string; districtEn?: string; upazilaId?: string };
+type PrayerSchool = "ahle-hadith" | "shafi" | "maliki" | "hanbali" | "hanafi";
+
+const PRAYER_SCHOOLS: { id: PrayerSchool; label: string; apiSchool: "0" | "1" }[] = [
+  { id: "ahle-hadith", label: "আহলে হাদিস", apiSchool: "0" },
+  { id: "shafi", label: "শাফিঈ", apiSchool: "0" },
+  { id: "maliki", label: "মালিকি", apiSchool: "0" },
+  { id: "hanbali", label: "হাম্বলি", apiSchool: "0" },
+  { id: "hanafi", label: "হানাফি", apiSchool: "1" },
+];
 
 const TARGET_KEY = "track-social-hub:ramadan-start-bd:v1";
+const RAMADAN_DAYS_KEY = "track-social-hub:ramadan-length-bd:v1";
 const CHECKLIST_PREFIX = "track-social-hub:ramadan-checklist:v1:";
-const LOCATION_KEY = "track-social-hub:ramadan-location-bd:v2";
+const LOCATION_KEY = "track-social-hub:ramadan-location-bd:v3";
+const PRAYER_SCHOOL_KEY = "track-social-hub:ramadan-prayer-school:v1";
 const DEFAULT_RAMADAN_START = "2027-02-09"; // Expected first fasting day in Bangladesh; moon-sighting dependent.
 const BD_TIME_ZONE = "Asia/Dhaka";
 
@@ -157,8 +169,20 @@ function formatTime(value?: string) {
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) return clean;
   const period = hour < 12 ? "সকাল" : hour < 15 ? "দুপুর" : hour < 18 ? "বিকাল" : "রাত";
   const displayHour = hour % 12 || 12;
-  const bn = (number: number) => String(number).replace(/\d/g, (digit) => "০১২৩৪৫৬৭৮৯"[Number(digit)]);
+  const bn = (number: number | string) => String(number).replace(/\d/g, (digit) => "০১২৩৪৫৬৭৮৯"[Number(digit)]);
   return `${period} ${bn(displayHour)}:${bn(String(minute).padStart(2, "0"))}`;
+}
+
+function dateKeyDifference(fromDateKey: string, toDateKey: string) {
+  const parse = (value: string) => {
+    const [year, month, day] = value.split("-").map(Number);
+    return Date.UTC(year, month - 1, day);
+  };
+  return Math.floor((parse(toDateKey) - parse(fromDateKey)) / 86400000);
+}
+
+function banglaNumber(value: number) {
+  return String(value).replace(/\d/g, (digit) => "০১২৩৪৫৬৭৮৯"[Number(digit)]);
 }
 
 function countdownTarget(dateText: string) {
@@ -192,9 +216,16 @@ function errorMessage(error: unknown) {
 
 export default function RamadanSpecial() {
   const [targetDate, setTargetDate] = useState(DEFAULT_RAMADAN_START);
+  const [ramadanDays, setRamadanDays] = useState<29 | 30>(30);
   const [now, setNow] = useState(0);
   const [divisionId, setDivisionId] = useState("6");
   const [districtEn, setDistrictEn] = useState("Dhaka");
+  const [upazilaId, setUpazilaId] = useState("");
+  const [upazilas, setUpazilas] = useState<BangladeshUpazila[]>([]);
+  const [upazilasLoading, setUpazilasLoading] = useState(true);
+  const [upazilasError, setUpazilasError] = useState("");
+  const [upazilaReload, setUpazilaReload] = useState(0);
+  const [prayerSchool, setPrayerSchool] = useState<PrayerSchool>("hanafi");
   const [locationReady, setLocationReady] = useState(false);
   const [timings, setTimings] = useState<PrayerBundle | null>(null);
   const [timingsLoading, setTimingsLoading] = useState(true);
@@ -206,7 +237,13 @@ export default function RamadanSpecial() {
   const todayKey = dhakaDateKey();
   const districtOptions = BANGLADESH_DISTRICTS.filter((item) => item.divisionId === divisionId);
   const selectedDistrict = districtOptions.find((item) => item.en === districtEn) || districtOptions[0] || null;
+  const upazilaOptions = useMemo(() => getUpazilasForDistrict(upazilas, selectedDistrict), [upazilas, selectedDistrict?.en, selectedDistrict?.bn]);
+  const selectedUpazila = upazilaOptions.find((item) => item.id === upazilaId) || null;
+  const prayerLocation = selectedUpazila || selectedDistrict;
+  const prayerSchoolApiValue = PRAYER_SCHOOLS.find((item) => item.id === prayerSchool)?.apiSchool || "1";
   const remaining = targetDate ? countdownTarget(targetDate) - now : 0;
+  const ramadanElapsedDays = targetDate ? dateKeyDifference(targetDate, todayKey) : -1;
+  const currentRamadanDay = ramadanElapsedDays >= 0 && ramadanElapsedDays < ramadanDays ? ramadanElapsedDays + 1 : null;
   const nextFajrAt = nextPrayerTimestamp(timings, "Fajr", now);
   const nextMaghribAt = nextPrayerTimestamp(timings, "Maghrib", now);
 
@@ -214,13 +251,18 @@ export default function RamadanSpecial() {
     try {
       const savedDate = window.localStorage.getItem(TARGET_KEY);
       if (savedDate && /^\d{4}-\d{2}-\d{2}$/.test(savedDate)) setTargetDate(savedDate);
-      const savedLocation = JSON.parse(window.localStorage.getItem(LOCATION_KEY) || "null") as SavedLocation | null;
+      const savedRamadanDays = Number(window.localStorage.getItem(RAMADAN_DAYS_KEY));
+      if (savedRamadanDays === 29 || savedRamadanDays === 30) setRamadanDays(savedRamadanDays);
+      const savedLocation = JSON.parse(window.localStorage.getItem(LOCATION_KEY) || window.localStorage.getItem("track-social-hub:ramadan-location-bd:v2") || "null") as SavedLocation | null;
       if (savedLocation?.divisionId && BANGLADESH_DIVISIONS.some((item) => item.id === savedLocation.divisionId)) {
         setDivisionId(savedLocation.divisionId);
         const savedDistrictExists = BANGLADESH_DISTRICTS.some((item) => item.divisionId === savedLocation.divisionId && item.en === savedLocation.districtEn);
         if (savedDistrictExists && savedLocation.districtEn) setDistrictEn(savedLocation.districtEn);
         else setDistrictEn(BANGLADESH_DISTRICTS.find((item) => item.divisionId === savedLocation.divisionId)?.en || "");
+        if (savedLocation.upazilaId) setUpazilaId(savedLocation.upazilaId);
       }
+      const savedSchool = window.localStorage.getItem(PRAYER_SCHOOL_KEY) as PrayerSchool | null;
+      if (savedSchool && PRAYER_SCHOOLS.some((item) => item.id === savedSchool)) setPrayerSchool(savedSchool);
       setChecklist(readChecklist(dhakaDateKey()));
     } catch {
       setChecklist({});
@@ -228,6 +270,27 @@ export default function RamadanSpecial() {
     setChecklistReady(true);
     setLocationReady(true);
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setUpazilasLoading(true);
+    setUpazilasError("");
+    void loadBangladeshUpazilas({ signal: controller.signal, forceRefresh: upazilaReload > 0 })
+      .then((rows) => { if (!controller.signal.aborted) setUpazilas(rows); })
+      .catch((loadError: unknown) => {
+        if (!controller.signal.aborted) {
+          setUpazilasError(errorMessage(loadError));
+          setUpazilas([]);
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setUpazilasLoading(false); });
+    return () => controller.abort();
+  }, [upazilaReload]);
+
+  useEffect(() => {
+    if (upazilasLoading || upazilaOptions.length === 0) return;
+    if (!upazilaOptions.some((item) => item.id === upazilaId)) setUpazilaId(upazilaOptions[0].id);
+  }, [upazilasLoading, upazilaOptions, upazilaId]);
 
   useEffect(() => {
     const update = () => setNow(Date.now());
@@ -239,11 +302,15 @@ export default function RamadanSpecial() {
   useEffect(() => {
     if (!locationReady || !selectedDistrict) return;
     try {
-      window.localStorage.setItem(LOCATION_KEY, JSON.stringify({ divisionId, districtEn: selectedDistrict.en }));
+      window.localStorage.setItem(LOCATION_KEY, JSON.stringify({ divisionId, districtEn: selectedDistrict.en, upazilaId }));
     } catch {
       // Location preference is optional and remains local to this browser.
     }
-  }, [divisionId, districtEn, selectedDistrict, locationReady]);
+  }, [divisionId, districtEn, upazilaId, selectedDistrict, locationReady]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(PRAYER_SCHOOL_KEY, prayerSchool); } catch { /* optional local preference */ }
+  }, [prayerSchool]);
 
   useEffect(() => {
     if (!checklistReady) return;
@@ -255,17 +322,17 @@ export default function RamadanSpecial() {
   }, [checklist, checklistReady, todayKey]);
 
   useEffect(() => {
-    if (!selectedDistrict) return;
+    if (!prayerLocation) return;
     const today = dhakaDateKey();
     const tomorrow = addDaysToDateKey(today, 1);
     const controller = new AbortController();
 
     async function getDay(dateKey: string): Promise<PrayerDay> {
       const params = new URLSearchParams({
-        latitude: String(selectedDistrict.latitude),
-        longitude: String(selectedDistrict.longitude),
+        latitude: String(prayerLocation.latitude),
+        longitude: String(prayerLocation.longitude),
         method: "1",
-        school: "1",
+        school: prayerSchoolApiValue,
         timezonestring: BD_TIME_ZONE,
       });
       const url = `https://api.aladhan.com/v1/timings/${alAdhanDate(dateKey)}?${params.toString()}`;
@@ -275,8 +342,8 @@ export default function RamadanSpecial() {
         code?: number;
         data?: { timings?: Timings; date?: { readable?: string } };
       };
-      if (payload.code !== 200 || !payload.data?.timings?.Fajr || !payload.data.timings.Maghrib) {
-        throw new Error("নির্বাচিত জেলার ফজর/মাগরিবের সময় পাওয়া যায়নি।");
+      if (payload.code !== 200 || !payload.data?.timings?.Fajr || !payload.data.timings.Dhuhr || !payload.data.timings.Asr || !payload.data.timings.Maghrib || !payload.data.timings.Isha) {
+        throw new Error("নির্বাচিত এলাকার পূর্ণ নামাজের সময় পাওয়া যায়নি।");
       }
       return { dateKey, timings: payload.data.timings, readable: payload.data.date?.readable };
     }
@@ -297,9 +364,9 @@ export default function RamadanSpecial() {
 
     void loadTimes();
     return () => controller.abort();
-  }, [selectedDistrict?.latitude, selectedDistrict?.longitude, timingsReload, todayKey]);
+  }, [prayerLocation?.latitude, prayerLocation?.longitude, prayerSchoolApiValue, timingsReload, todayKey]);
 
-  const countdown = useMemo(() => remainingText(remaining), [remaining]);
+  const countdown = useMemo(() => (now > 0 ? remainingText(remaining) : null), [remaining, now]);
   const checkedCount = HABITS.filter((habit) => checklist[habit.id]).length;
   const progressPercent = Math.round((checkedCount / HABITS.length) * 100);
   const estimatedDateLabel = new Date(`${targetDate}T12:00:00+06:00`).toLocaleDateString("bn-BD", {
@@ -309,12 +376,16 @@ export default function RamadanSpecial() {
     year: "numeric",
   });
 
-  function saveTargetDate(value: string) {
+  function saveTargetDate(value: string, days: 29 | 30) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
     setTargetDate(value);
+    setRamadanDays(days);
     setNow(Date.now());
     setShowDateSettings(false);
-    try { window.localStorage.setItem(TARGET_KEY, value); } catch { /* optional local setting */ }
+    try {
+      window.localStorage.setItem(TARGET_KEY, value);
+      window.localStorage.setItem(RAMADAN_DAYS_KEY, String(days));
+    } catch { /* optional local setting */ }
   }
 
   function toggleHabit(id: string) {
@@ -330,20 +401,28 @@ export default function RamadanSpecial() {
           <div>
             <p className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-200/70">Track Social Hub · Ramadan Special</p>
             <h1 className="mt-2 text-3xl font-black tracking-tight text-white sm:text-4xl">রমজানের প্রস্তুতি ও আমল</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-white/60">বাংলাদেশ সময় (Asia/Dhaka) অনুযায়ী কাউন্টডাউন, বিভাগ ও জেলা অনুযায়ী সাহরি/ইফতারের আনুমানিক সময়, দৈনিক অভ্যাস এবং সহিহ হাদিসের নির্দেশনা।</p>
-            <p className="mt-4 text-sm font-semibold text-emerald-100/80">সম্ভাব্য প্রথম রোজা · {estimatedDateLabel}</p>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-white/60">বাংলাদেশ সময় (Asia/Dhaka) অনুযায়ী রমজান স্ট্যাটাস, বিভাগ–জেলা–উপজেলা অনুযায়ী নামাজ, সাহরি ও ইফতারের আনুমানিক সময়, দৈনিক অভ্যাস এবং সহিহ হাদিসের নির্দেশনা।</p>
+            <p className="mt-4 text-sm font-semibold text-emerald-100/80">{currentRamadanDay ? `রমজানের ${banglaNumber(currentRamadanDay)}তম দিন` : "সম্ভাব্য প্রথম রোজা"} · {estimatedDateLabel}</p>
             <p className="mt-1 text-[11px] text-white/40">বাংলাদেশের অনলাইন ক্যালেন্ডারে ৮–৯ ফেব্রুয়ারি ২০২৭—দুই ধরনের পূর্বাভাস আছে। এখানে ৯ ফেব্রুয়ারি default; চাঁদ দেখা ও জাতীয় চাঁদ দেখা কমিটির ঘোষণাই চূড়ান্ত। প্রয়োজনে “তারিখ ঠিক করুন” থেকে বদলান।</p>
           </div>
           <div className="min-w-0 rounded-2xl border border-white/10 bg-black/20 p-4 backdrop-blur-xl sm:min-w-[310px] sm:p-5">
-            <div className="flex items-center justify-between gap-2"><span className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-100/55">Countdown · Bangladesh</span><button type="button" onClick={() => setShowDateSettings((value) => !value)} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/60 hover:bg-white/5">তারিখ ঠিক করুন</button></div>
-            {countdown ? (
+            <div className="flex items-center justify-between gap-2"><span className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-100/55">Ramadan Status · Bangladesh</span><button type="button" onClick={() => setShowDateSettings((value) => !value)} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/60 hover:bg-white/5">তারিখ ঠিক করুন</button></div>
+            {currentRamadanDay ? (
+              <div className="mt-4 rounded-2xl border border-emerald-200/15 bg-emerald-200/[0.08] px-4 py-5 text-center">
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-100/60">Ramadan Day</p>
+                <p className="mt-2 text-3xl font-black text-white sm:text-4xl">আজ {banglaNumber(currentRamadanDay)} রমজান</p>
+                <p className="mt-1 text-[11px] text-emerald-100/55">প্রথম রোজার তারিখ থেকে বাংলাদেশ সময় অনুযায়ী গণনা</p>
+              </div>
+            ) : ramadanElapsedDays >= ramadanDays ? (
+              <p className="mt-4 rounded-xl bg-emerald-300/10 px-3 py-4 text-center text-sm font-bold text-emerald-100">নির্ধারিত রমজান সময়কাল পার হয়েছে। ঈদের তারিখ স্থানীয় চাঁদ দেখা অনুযায়ী নির্ধারিত হবে।</p>
+            ) : countdown ? (
               <div className="mt-4 grid grid-cols-4 gap-2">
                 {[{ label: "দিন", value: countdown.days }, { label: "ঘণ্টা", value: countdown.hours }, { label: "মিনিট", value: countdown.minutes }, { label: "সেকেন্ড", value: countdown.seconds }].map((item) => (
                   <div key={item.label} className="rounded-xl border border-amber-100/10 bg-white/[0.045] px-2 py-3 text-center"><p className="text-2xl font-black tabular-nums text-white sm:text-3xl">{item.value.toLocaleString("bn-BD", { minimumIntegerDigits: item.label === "দিন" ? 1 : 2 })}</p><p className="mt-1 text-[10px] text-amber-100/45">{item.label}</p></div>
                 ))}
               </div>
-            ) : <p className="mt-4 rounded-xl bg-emerald-300/10 px-3 py-4 text-center text-sm font-bold text-emerald-100">নির্ধারিত তারিখ এসে গেছে বা পেরিয়ে গেছে।</p>}
-            {showDateSettings && <form className="mt-3 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); const input = event.currentTarget.elements.namedItem("ramadanDate") as HTMLInputElement | null; if (input?.value) saveTargetDate(input.value); }}><input name="ramadanDate" type="date" defaultValue={targetDate} className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#10221d] px-3 py-2 text-xs text-white"/><button type="submit" className="rounded-lg bg-amber-200 px-3 py-2 text-xs font-black text-[#172016]">Save</button></form>}
+            ) : <p className="mt-4 rounded-xl bg-emerald-300/10 px-3 py-4 text-center text-sm font-bold text-emerald-100">রমজানের তারিখ যাচাই করুন।</p>}
+            {showDateSettings && <form className="mt-3 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); const input = event.currentTarget.elements.namedItem("ramadanDate") as HTMLInputElement | null; const length = event.currentTarget.elements.namedItem("ramadanDays") as HTMLSelectElement | null; if (input?.value && length) saveTargetDate(input.value, Number(length.value) === 29 ? 29 : 30); }}><input name="ramadanDate" type="date" defaultValue={targetDate} className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#10221d] px-3 py-2 text-xs text-white"/><select name="ramadanDays" defaultValue={String(ramadanDays)} aria-label="রমজানের দিনসংখ্যা" className="rounded-lg border border-white/10 bg-[#10221d] px-3 py-2 text-xs text-white"><option value="29">২৯ দিন</option><option value="30">৩০ দিন</option></select><button type="submit" className="rounded-lg bg-amber-200 px-3 py-2 text-xs font-black text-[#172016]">Save</button></form>}
           </div>
         </div>
         <div className="relative mt-5 flex flex-wrap items-center gap-2 border-t border-white/10 pt-4 text-[11px] text-white/45"><span className="rounded-full border border-emerald-100/15 bg-emerald-200/[0.06] px-3 py-1.5">{formatDhakaDate()}</span><span>বাংলাদেশ সময় · UTC+6</span></div>
@@ -351,9 +430,20 @@ export default function RamadanSpecial() {
 
       <section className="grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
         <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-5 sm:p-6">
-          <div className="flex flex-col gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-sky-200/55">Bangladesh district prayer timings</p><h2 className="mt-1 text-xl font-black text-white">সাহরি ও ইফতারের সময়</h2></div><div className="grid gap-2 sm:grid-cols-2"><label className="text-xs text-white/55">বিভাগ<select value={divisionId} onChange={(event) => { const nextDivision = event.target.value; setDivisionId(nextDivision); setDistrictEn(BANGLADESH_DISTRICTS.find((item) => item.divisionId === nextDivision)?.en || ""); }} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{BANGLADESH_DIVISIONS.map((item) => <option key={item.id} value={item.id}>{item.bn} · {item.en}</option>)}</select></label><label className="text-xs text-white/55">জেলা<select value={selectedDistrict?.en || ""} onChange={(event) => setDistrictEn(event.target.value)} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{districtOptions.map((item) => <option key={item.en} value={item.en}>{item.bn} · {item.en}</option>)}</select></label></div></div>
-          {timingsLoading ? <div className="mt-5 grid grid-cols-2 gap-3"><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/></div> : timingsError ? <div className="mt-5 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] p-4 text-sm text-amber-100/75">{timingsError}<button type="button" onClick={() => setTimingsReload((value) => value + 1)} className="ml-2 underline">আবার চেষ্টা</button></div> : timings && <><div className="mt-5 grid grid-cols-2 gap-3"><div className="rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-sky-100/60">আজকের সাহরির শেষ সময় · ফজর</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Fajr)}</p><p className="mt-1 text-[10px] text-white/35">{selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div><div className="rounded-2xl border border-orange-300/15 bg-gradient-to-br from-orange-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-orange-100/60">আজকের ইফতার · মাগরিব</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Maghrib)}</p><p className="mt-1 text-[10px] text-white/35">{selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div></div><div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><div className="rounded-2xl border border-sky-200/10 bg-sky-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-sky-100/75">পরবর্তী সাহরির শেষ সময়</p><span className="text-[10px] text-white/35">ফজর</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextFajrAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextFajrAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextFajrAt) : "সময় পাওয়া যাচ্ছে না"}</p></div><div className="rounded-2xl border border-orange-200/10 bg-orange-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-orange-100/75">পরবর্তী ইফতার</p><span className="text-[10px] text-white/35">মাগরিব</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextMaghribAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextMaghribAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextMaghribAt) : "সময় পাওয়া যাচ্ছে না"}</p></div></div></>}
-          <p className="mt-4 text-[10px] leading-5 text-white/35">AlAdhan · Karachi calculation method, Hanafi Asr setting. জেলার reference coordinates দিয়ে হিসাব করা হয়; জেলার ভেতরে স্থানভেদে কয়েক মিনিট পার্থক্য হতে পারে। এগুলো আনুমানিক সময়—স্থানীয় মসজিদ ও ইসলামিক ফাউন্ডেশন বাংলাদেশের ঘোষিত সময়সূচি অগ্রাধিকার পাবে।</p>
+          <div className="flex flex-col gap-3">
+            <div><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-sky-200/55">Bangladesh prayer timings</p><h2 className="mt-1 text-xl font-black text-white">নামাজ, সাহরি ও ইফতারের সময়</h2></div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              <label className="text-xs text-white/55">বিভাগ<select value={divisionId} onChange={(event) => { const nextDivision = event.target.value; setDivisionId(nextDivision); const firstDistrict = BANGLADESH_DISTRICTS.find((item) => item.divisionId === nextDivision); setDistrictEn(firstDistrict?.en || ""); setUpazilaId(""); }} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{BANGLADESH_DIVISIONS.map((item) => <option key={item.id} value={item.id}>{item.bn} · {item.en}</option>)}</select></label>
+              <label className="text-xs text-white/55">জেলা<select value={selectedDistrict?.en || ""} onChange={(event) => { setDistrictEn(event.target.value); setUpazilaId(""); }} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{districtOptions.map((item) => <option key={item.en} value={item.en}>{item.bn} · {item.en}</option>)}</select></label>
+              <label className="text-xs text-white/55">উপজেলা<select value={selectedUpazila?.id || ""} onChange={(event) => setUpazilaId(event.target.value)} disabled={upazilasLoading || upazilaOptions.length === 0} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40 disabled:opacity-50"><option value="">{upazilasLoading ? "উপজেলার তালিকা লোড হচ্ছে…" : "উপজেলা নির্বাচন করুন"}</option>{upazilaOptions.map((item) => <option key={item.id} value={item.id}>{item.bn} · {item.en}</option>)}</select></label>
+            </div>
+            {upazilasError && <p className="text-[11px] text-amber-100/70">উপজেলার তালিকা লোড হয়নি। <button type="button" onClick={() => setUpazilaReload((value) => value + 1)} className="underline underline-offset-2">আবার চেষ্টা</button></p>}
+            <label className="max-w-xl text-xs text-white/55">নামাজের হিসাব / Madhhab<select value={prayerSchool} onChange={(event) => setPrayerSchool(event.target.value as PrayerSchool)} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{PRAYER_SCHOOLS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+            <p className="text-[10px] leading-5 text-white/40">নির্বাচিত এলাকা: {selectedUpazila ? `${selectedUpazila.bn}, ${selectedDistrict?.bn}` : selectedDistrict?.bn || "—"}। উপজেলায় কেন্দ্র-স্থানাঙ্ক ব্যবহার করা হয়।</p>
+          </div>
+          {timingsLoading ? <div className="mt-5 grid grid-cols-2 gap-3"><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/></div> : timingsError ? <div className="mt-5 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] p-4 text-sm text-amber-100/75">{timingsError}<button type="button" onClick={() => setTimingsReload((value) => value + 1)} className="ml-2 underline">আবার চেষ্টা</button></div> : timings && <><div className="mt-5 grid grid-cols-2 gap-3"><div className="rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-sky-100/60">সাহরির শেষ সময় · ফজর</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Fajr)}</p><p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div><div className="rounded-2xl border border-orange-300/15 bg-gradient-to-br from-orange-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-orange-100/60">ইফতারের সময় · মাগরিব</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Maghrib)}</p><p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div></div><div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">{[{ key: "Fajr", label: "ফজর" }, { key: "Dhuhr", label: "যোহর" }, { key: "Asr", label: "আসর" }, { key: "Maghrib", label: "মাগরিব" }, { key: "Isha", label: "ইশা" }].map((prayer) => <div key={prayer.key} className="rounded-xl border border-white/[0.07] bg-black/15 px-3 py-3"><p className="text-[10px] text-white/45">{prayer.label}</p><p className="mt-1 text-sm font-black tabular-nums text-white">{formatTime(timings.today.timings[prayer.key as keyof Timings])}</p></div>)}</div><div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><div className="rounded-2xl border border-sky-200/10 bg-sky-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-sky-100/75">পরবর্তী সাহরির শেষ সময়</p><span className="text-[10px] text-white/35">ফজর</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextFajrAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextFajrAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextFajrAt) : "সময় পাওয়া যাচ্ছে না"}</p></div><div className="rounded-2xl border border-orange-200/10 bg-orange-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-orange-100/75">পরবর্তী ইফতার</p><span className="text-[10px] text-white/35">মাগরিব</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextMaghribAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextMaghribAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextMaghribAt) : "সময় পাওয়া যাচ্ছে না"}</p></div></div></>}
+          <p className="mt-4 text-[10px] leading-5 text-white/35">AlAdhan · Karachi calculation method (Fajr/Isha angles)। School parameter শুধু Asr-এর হিসাব বদলায়: Hanafi = 1; Ahle Hadith/Shafi/Maliki/Hanbali = standard = 0। API আলাদা Maliki/Hanbali/Ahle Hadith school code দেয় না, তাই এই চারটি option একই standard Asr result দেখায়। উপজেলা কেন্দ্রের স্থানাঙ্কে গণনা করা আনুমানিক সময়; স্থানীয় মসজিদ ও ইসলামিক ফাউন্ডেশন বাংলাদেশের সময়সূচি অগ্রাধিকার পাবে।</p>
+          <p className="mt-1 text-[10px] text-white/25">উপজেলার নাম ও স্থানাঙ্ক: Open Admin Data · CC BY 4.0 · api.openadmindata.org</p>
         </div>
 
         <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-5 sm:p-6">

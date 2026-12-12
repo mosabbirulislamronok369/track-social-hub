@@ -87,7 +87,7 @@ export default function HadithReader() {
   const [search, setSearch] = useState("");
   const [loadingCategories, setLoadingCategories] = useState(true);
   const [loadingList, setLoadingList] = useState(false);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -159,7 +159,7 @@ export default function HadithReader() {
 
   async function openHadith(item: HadithListItem) {
     setSelected(null);
-    setLoadingDetail(true);
+    setLoadingDetailId(item.id);
     setError("");
     try {
       const bnQuery = new URLSearchParams({ language: "bn", id: item.id });
@@ -181,7 +181,7 @@ export default function HadithReader() {
     } catch (loadError) {
       setError(errorText(loadError));
     } finally {
-      setLoadingDetail(false);
+      setLoadingDetailId(null);
     }
   }
 
@@ -259,10 +259,39 @@ export default function HadithReader() {
           ) : (
             <div className="mt-4 space-y-2">
               {filteredItems.map((item) => (
-                <button key={item.id} type="button" onClick={() => void openHadith(item)} className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-amber-300/25 hover:bg-amber-300/[0.04] ${selected?.id === item.id ? "border-amber-300/30 bg-amber-300/[0.06]" : "border-white/[0.07] bg-black/10"}`}>
-                  <span className="min-w-0"><span className="block text-sm font-semibold leading-6 text-white/85">{item.title}</span><span className="mt-1 block text-[10px] text-white/35">ID: {item.id}{counts[item.id] ? ` · পড়েছেন ${counts[item.id]} বার` : ""}</span></span>
-                  <span className="shrink-0 text-amber-200/60">→</span>
-                </button>
+                <div key={item.id} className="space-y-2">
+                  <button key={item.id} type="button" onClick={() => void openHadith(item)} className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-amber-300/25 hover:bg-amber-300/[0.04] ${selected?.id === item.id || loadingDetailId === item.id ? "border-amber-300/30 bg-amber-300/[0.06]" : "border-white/[0.07] bg-black/10"}`}>
+                    <span className="min-w-0"><span className="block text-sm font-semibold leading-6 text-white/85">{item.title}</span><span className="mt-1 block text-[10px] text-white/35">ID: {item.id}{counts[item.id] ? ` · পড়েছেন ${counts[item.id]} বার` : ""}</span></span>
+                    <span className="shrink-0 text-amber-200/60">{selected?.id === item.id ? "⌃" : "→"}</span>
+                  </button>
+                  {loadingDetailId === item.id && (
+                    <section aria-live="polite" className="rounded-2xl border border-amber-300/15 bg-gradient-to-br from-amber-500/[0.06] to-white/[0.025] p-4 sm:p-5">
+                      <p className="text-xs font-bold text-amber-100/70">হাদিসের বিস্তারিত লোড হচ্ছে…</p>
+                      <div className="mt-3 h-4 w-2/3 animate-pulse rounded bg-white/10" />
+                      <div className="mt-2 h-24 animate-pulse rounded bg-white/[0.06]" />
+                    </section>
+                  )}
+                  {selected?.id === item.id && (
+                    <section id={`hadith-detail-${item.id}`} className="scroll-mt-5 rounded-2xl border border-amber-300/15 bg-gradient-to-br from-amber-500/[0.07] to-white/[0.025] p-4 sm:p-5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-200/60">Hadith detail · #{selected.id}</p><h3 className="mt-1 text-lg font-black text-white">{selected.title || "হাদিস"}</h3></div>
+                        <button type="button" onClick={() => setSelected(null)} className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-white/55 hover:bg-white/5">বন্ধ করুন</button>
+                      </div>
+                      {selected.grade && <span className="mt-3 inline-flex rounded-full border border-emerald-300/20 bg-emerald-300/10 px-3 py-1 text-[11px] font-bold text-emerald-100">API grade: {selected.grade}</span>}
+                      {!selected.grade && <span className="mt-3 inline-flex rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1 text-[11px] text-amber-100">এই response-এ grade দেওয়া নেই</span>}
+                      {selected.attribution && <div className="mt-3 rounded-xl border border-emerald-200/10 bg-emerald-200/[0.04] p-3"><p className="text-[10px] font-bold uppercase tracking-[0.15em] text-emerald-100/55">বর্ণনাকারী / API attribution</p><p className="mt-1 text-sm leading-6 text-white/75">{selected.attribution}</p></div>}
+                      {selected.hadeeth && <div className="mt-3 rounded-xl border border-white/[0.07] bg-black/15 p-4 text-[15px] leading-8 text-white/85">{selected.hadeeth}</div>}
+                      {selected.reference && <div className="mt-3 rounded-xl border border-amber-200/15 bg-amber-200/[0.045] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-100/75">মূল উৎস ও বিস্তারিত রেফারেন্স · Takhrij</p><span className="rounded-full border border-white/10 px-2 py-1 text-[9px] text-white/40">{selected.referenceLanguage === "ar" ? "Arabic source metadata" : "Bengali API metadata"}</span></div><p dir="auto" className="mt-2 whitespace-pre-line break-words text-sm leading-7 text-white/75">{selected.reference}</p></div>}
+                      {!selected.reference && <div className="mt-3 rounded-xl border border-amber-200/10 bg-amber-200/[0.035] p-3 text-xs leading-6 text-amber-100/65">এই রেকর্ডের API response-এ বিস্তারিত takhrij/reference পাওয়া যায়নি। নিচের মূল HadeethEnc রেকর্ডে উৎসের তথ্য দেখুন; কোনো গ্রন্থ বা নম্বর অনুমান করে যোগ করা হয়নি।</div>}
+                      {selected.explanation && <div className="mt-3"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">ব্যাখ্যা</p><p className="mt-2 whitespace-pre-line text-sm leading-7 text-white/65">{selected.explanation}</p></div>}
+                      {Array.isArray(selected.hints) && selected.hints.length > 0 && <div className="mt-3"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">উপকারিতা / Points</p><ul className="mt-2 list-inside list-disc space-y-1 text-sm leading-6 text-white/65">{selected.hints.map((hint, index) => <li key={`${index}-${hint}`}>{hint}</li>)}</ul></div>}
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
+                        <span className="text-xs text-white/40">HadeethEnc ID: {selected.id} · পড়েছেন {selectedCount.toLocaleString("bn-BD")} বার</span>
+                        <div className="flex flex-wrap gap-2"><a href={selectedSourceUrl} target="_blank" rel="noreferrer" className="rounded-xl border border-white/10 px-4 py-2.5 text-xs font-bold text-white/65 hover:bg-white/5">মূল উৎস ↗</a><button type="button" onClick={() => markRead(selected.id)} className="rounded-xl bg-amber-300 px-4 py-2.5 text-xs font-black text-[#211606] transition hover:bg-amber-200">পড়া শেষ · Mark Read</button></div>
+                      </div>
+                    </section>
+                  )}
+                </div>
               ))}
             </div>
           )}
@@ -275,31 +304,6 @@ export default function HadithReader() {
           </div>
         </section>
       </div>
-
-      {(loadingDetail || selected) && (
-        <section className="rounded-2xl border border-amber-300/15 bg-gradient-to-br from-amber-500/[0.06] to-white/[0.025] p-5 sm:p-7">
-          {loadingDetail ? <div className="space-y-3"><div className="h-5 w-1/2 animate-pulse rounded bg-white/10" /><div className="h-24 animate-pulse rounded bg-white/[0.06]" /></div> : selected && (
-            <>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-200/60">Hadith detail · #{selected.id}</p><h3 className="mt-1 text-xl font-black text-white">{selected.title || "হাদিস"}</h3></div>
-                <button type="button" onClick={() => setSelected(null)} className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-white/55 hover:bg-white/5">বন্ধ করুন</button>
-              </div>
-              {selected.grade && <span className="mt-3 inline-flex rounded-full border border-emerald-300/20 bg-emerald-300/10 px-3 py-1 text-[11px] font-bold text-emerald-100">API grade: {selected.grade}</span>}
-              {!selected.grade && <span className="mt-3 inline-flex rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1 text-[11px] text-amber-100">এই response-এ grade দেওয়া নেই</span>}
-              {selected.attribution && <div className="mt-4 rounded-xl border border-emerald-200/10 bg-emerald-200/[0.04] p-3"><p className="text-[10px] font-bold uppercase tracking-[0.15em] text-emerald-100/55">বর্ণনাকারী / API attribution</p><p className="mt-1 text-sm leading-6 text-white/75">{selected.attribution}</p></div>}
-              {selected.hadeeth && <div className="mt-4 rounded-xl border border-white/[0.07] bg-black/15 p-4 text-[15px] leading-8 text-white/85">{selected.hadeeth}</div>}
-              {selected.reference && <div className="mt-4 rounded-xl border border-amber-200/15 bg-amber-200/[0.045] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-100/75">মূল উৎস ও বিস্তারিত রেফারেন্স · Takhrij</p><span className="rounded-full border border-white/10 px-2 py-1 text-[9px] text-white/40">{selected.referenceLanguage === "ar" ? "Arabic source metadata" : "Bengali API metadata"}</span></div><p dir="auto" className="mt-2 whitespace-pre-line break-words text-sm leading-7 text-white/75">{selected.reference}</p></div>}
-              {!selected.reference && <div className="mt-4 rounded-xl border border-amber-200/10 bg-amber-200/[0.035] p-3 text-xs leading-6 text-amber-100/65">এই রেকর্ডের API response-এ বিস্তারিত takhrij/reference পাওয়া যায়নি। নিচের মূল HadeethEnc রেকর্ডে উৎসের তথ্য দেখুন; কোনো গ্রন্থ বা নম্বর অনুমান করে যোগ করা হয়নি।</div>}
-              {selected.explanation && <div className="mt-4"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">ব্যাখ্যা</p><p className="mt-2 whitespace-pre-line text-sm leading-7 text-white/65">{selected.explanation}</p></div>}
-              {Array.isArray(selected.hints) && selected.hints.length > 0 && <div className="mt-4"><p className="text-[10px] font-bold uppercase tracking-[0.17em] text-amber-200/60">উপকারিতা / Points</p><ul className="mt-2 list-inside list-disc space-y-1 text-sm leading-6 text-white/65">{selected.hints.map((hint, index) => <li key={`${index}-${hint}`}>{hint}</li>)}</ul></div>}
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-                <span className="text-xs text-white/40">HadeethEnc ID: {selected.id} · পড়েছেন {selectedCount.toLocaleString("bn-BD")} বার</span>
-                <div className="flex flex-wrap gap-2"><a href={selectedSourceUrl} target="_blank" rel="noreferrer" className="rounded-xl border border-white/10 px-4 py-2.5 text-xs font-bold text-white/65 hover:bg-white/5">মূল উৎস ↗</a><button type="button" onClick={() => markRead(selected.id)} className="rounded-xl bg-amber-300 px-4 py-2.5 text-xs font-black text-[#211606] transition hover:bg-amber-200">পড়া শেষ · Mark Read</button></div>
-              </div>
-            </>
-          )}
-        </section>
-      )}
 
       <p className="text-[10px] leading-5 text-white/30">হাদিসের বাংলা লেখা ও ব্যাখ্যা HadeethEnc থেকে সরাসরি দেখানো হয়। অনুবাদ/ব্যাখ্যা প্রকাশকের; API-তে প্রদর্শিত গ্রেডই অনুসরণ করুন। এটি কোনো ফতোয়া বা ব্যক্তিগত ধর্মীয় পরামর্শ নয়।</p>
     </div>
