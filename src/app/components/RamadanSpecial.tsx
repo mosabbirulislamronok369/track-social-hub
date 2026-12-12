@@ -6,7 +6,7 @@ import { getUpazilasForDistrict, loadBangladeshUpazilas, type BangladeshUpazila 
 
 type Timings = { Fajr: string; Dhuhr: string; Asr: string; Maghrib: string; Isha: string; Sunrise?: string };
 type PrayerDay = { dateKey: string; timings: Timings; readable?: string };
-type PrayerBundle = { today: PrayerDay; tomorrow: PrayerDay };
+type PrayerBundle = { yesterday: PrayerDay; today: PrayerDay; tomorrow: PrayerDay };
 type SavedLocation = { divisionId?: string; districtEn?: string; upazilaId?: string };
 type PrayerSchool = "ahle-hadith" | "shafi" | "maliki" | "hanbali" | "hanafi";
 
@@ -139,6 +139,72 @@ function nextPrayerTimestamp(bundle: PrayerBundle | null, prayer: "Fajr" | "Magh
   return todayTime > now ? todayTime : tomorrowTime;
 }
 
+type PrayerEvent = { key: "Fajr" | "Dhuhr" | "Asr" | "Maghrib" | "Isha"; label: string; at: number };
+type PrayerState = { current: PrayerEvent | null; next: PrayerEvent | null };
+type ForbiddenPrayerWindow = { title: string; detail: string; endsAt: number };
+
+const PRAYER_LABELS: Record<PrayerEvent["key"], string> = {
+  Fajr: "ফজর",
+  Dhuhr: "যোহর",
+  Asr: "আসর",
+  Maghrib: "মাগরিব",
+  Isha: "ইশা",
+};
+
+function getPrayerState(bundle: PrayerBundle | null, now: number): PrayerState {
+  if (!bundle || !now) return { current: null, next: null };
+  const days = [bundle.yesterday, bundle.today, bundle.tomorrow];
+  const events: PrayerEvent[] = [];
+  for (const day of days) {
+    for (const key of ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"] as const) {
+      const at = prayerTimestamp(day.dateKey, day.timings[key]);
+      if (Number.isFinite(at)) events.push({ key, label: PRAYER_LABELS[key], at });
+    }
+  }
+  events.sort((a, b) => a.at - b.at);
+  let current: PrayerEvent | null = null;
+  let next: PrayerEvent | null = null;
+  for (const event of events) {
+    if (event.at <= now) current = event;
+    else if (!next) next = event;
+  }
+  return { current, next };
+}
+
+function getForbiddenPrayerWindow(bundle: PrayerBundle | null, now: number): ForbiddenPrayerWindow | null {
+  if (!bundle || !now) return null;
+  const dateKey = bundle.today.dateKey;
+  const sunrise = prayerTimestamp(dateKey, bundle.today.timings.Sunrise);
+  const dhuhr = prayerTimestamp(dateKey, bundle.today.timings.Dhuhr);
+  const asr = prayerTimestamp(dateKey, bundle.today.timings.Asr);
+  const maghrib = prayerTimestamp(dateKey, bundle.today.timings.Maghrib);
+
+  // Approximate astronomical windows. The app cannot know the exact moment a user
+  // completed Fajr/Asr, so the Asr alert is intentionally labelled as schedule-based.
+  if (Number.isFinite(sunrise) && now >= sunrise && now < sunrise + 15 * 60_000) {
+    return {
+      title: "সূর্যোদয়ের নিষিদ্ধ সময়",
+      detail: "সূর্য ওঠার পর প্রায় ১৫ মিনিট নফল সালাত থেকে বিরত থাকুন।",
+      endsAt: sunrise + 15 * 60_000,
+    };
+  }
+  if (Number.isFinite(dhuhr) && now >= dhuhr - 5 * 60_000 && now < dhuhr + 2 * 60_000) {
+    return {
+      title: "যাওয়ালের সতর্ক সময়",
+      detail: "মধ্যাহ্নে সূর্য ঢলে পড়ার সংক্ষিপ্ত সময়ে সালাত স্থগিত রাখুন।",
+      endsAt: dhuhr + 2 * 60_000,
+    };
+  }
+  if (Number.isFinite(asr) && Number.isFinite(maghrib) && now >= asr && now < maghrib) {
+    return {
+      title: "আসর–মাগরিব সতর্ক সময়",
+      detail: "আসর ফরজ আদায়ের পর সূর্যাস্ত পর্যন্ত নফল সালাত থেকে বিরত থাকার সময়। লাল সতর্কতা আসরের সময়সূচি ধরে দেখানো হচ্ছে।",
+      endsAt: maghrib,
+    };
+  }
+  return null;
+}
+
 function formatPrayerCountdown(target: number | null, now: number) {
   if (!target) return "—";
   const seconds = Math.max(0, Math.floor((target - now) / 1000));
@@ -246,6 +312,8 @@ export default function RamadanSpecial() {
   const currentRamadanDay = ramadanElapsedDays >= 0 && ramadanElapsedDays < ramadanDays ? ramadanElapsedDays + 1 : null;
   const nextFajrAt = nextPrayerTimestamp(timings, "Fajr", now);
   const nextMaghribAt = nextPrayerTimestamp(timings, "Maghrib", now);
+  const prayerState = useMemo(() => getPrayerState(timings, now), [timings, now]);
+  const forbiddenPrayerWindow = useMemo(() => getForbiddenPrayerWindow(timings, now), [timings, now]);
 
   useEffect(() => {
     try {
@@ -324,6 +392,7 @@ export default function RamadanSpecial() {
   useEffect(() => {
     if (!prayerLocation) return;
     const today = dhakaDateKey();
+    const yesterday = addDaysToDateKey(today, -1);
     const tomorrow = addDaysToDateKey(today, 1);
     const controller = new AbortController();
 
@@ -353,8 +422,12 @@ export default function RamadanSpecial() {
       setTimingsError("");
       setTimings(null);
       try {
-        const [todayData, tomorrowData] = await Promise.all([getDay(today), getDay(tomorrow)]);
-        if (!controller.signal.aborted) setTimings({ today: todayData, tomorrow: tomorrowData });
+        const [yesterdayData, todayData, tomorrowData] = await Promise.all([
+          getDay(yesterday),
+          getDay(today),
+          getDay(tomorrow),
+        ]);
+        if (!controller.signal.aborted) setTimings({ yesterday: yesterdayData, today: todayData, tomorrow: tomorrowData });
       } catch (loadError) {
         if (!controller.signal.aborted) setTimingsError(errorMessage(loadError));
       } finally {
@@ -441,8 +514,98 @@ export default function RamadanSpecial() {
             <label className="max-w-xl text-xs text-white/55">নামাজের হিসাব / Madhhab<select value={prayerSchool} onChange={(event) => setPrayerSchool(event.target.value as PrayerSchool)} className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#10101a] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-300/40">{PRAYER_SCHOOLS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
             <p className="text-[10px] leading-5 text-white/40">নির্বাচিত এলাকা: {selectedUpazila ? `${selectedUpazila.bn}, ${selectedDistrict?.bn}` : selectedDistrict?.bn || "—"}। উপজেলায় কেন্দ্র-স্থানাঙ্ক ব্যবহার করা হয়।</p>
           </div>
-          {timingsLoading ? <div className="mt-5 grid grid-cols-2 gap-3"><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/><div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]"/></div> : timingsError ? <div className="mt-5 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] p-4 text-sm text-amber-100/75">{timingsError}<button type="button" onClick={() => setTimingsReload((value) => value + 1)} className="ml-2 underline">আবার চেষ্টা</button></div> : timings && <><div className="mt-5 grid grid-cols-2 gap-3"><div className="rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-sky-100/60">সাহরির শেষ সময় · ফজর</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Fajr)}</p><p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div><div className="rounded-2xl border border-orange-300/15 bg-gradient-to-br from-orange-400/[0.10] to-white/[0.025] p-4"><p className="text-xs font-semibold text-orange-100/60">ইফতারের সময় · মাগরিব</p><p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Maghrib)}</p><p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p></div></div><div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">{[{ key: "Fajr", label: "ফজর" }, { key: "Dhuhr", label: "যোহর" }, { key: "Asr", label: "আসর" }, { key: "Maghrib", label: "মাগরিব" }, { key: "Isha", label: "ইশা" }].map((prayer) => <div key={prayer.key} className="rounded-xl border border-white/[0.07] bg-black/15 px-3 py-3"><p className="text-[10px] text-white/45">{prayer.label}</p><p className="mt-1 text-sm font-black tabular-nums text-white">{formatTime(timings.today.timings[prayer.key as keyof Timings])}</p></div>)}</div><div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><div className="rounded-2xl border border-sky-200/10 bg-sky-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-sky-100/75">পরবর্তী সাহরির শেষ সময়</p><span className="text-[10px] text-white/35">ফজর</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextFajrAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextFajrAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextFajrAt) : "সময় পাওয়া যাচ্ছে না"}</p></div><div className="rounded-2xl border border-orange-200/10 bg-orange-200/[0.045] p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-orange-100/75">পরবর্তী ইফতার</p><span className="text-[10px] text-white/35">মাগরিব</span></div><p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextMaghribAt, now)}</p><p className="mt-1 text-[10px] text-white/40">{nextMaghribAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextMaghribAt) : "সময় পাওয়া যাচ্ছে না"}</p></div></div></>}
-          <p className="mt-4 text-[10px] leading-5 text-white/35">AlAdhan · Karachi calculation method (Fajr/Isha angles)। School parameter শুধু Asr-এর হিসাব বদলায়: Hanafi = 1; Ahle Hadith/Shafi/Maliki/Hanbali = standard = 0। API আলাদা Maliki/Hanbali/Ahle Hadith school code দেয় না, তাই এই চারটি option একই standard Asr result দেখায়। উপজেলা কেন্দ্রের স্থানাঙ্কে গণনা করা আনুমানিক সময়; স্থানীয় মসজিদ ও ইসলামিক ফাউন্ডেশন বাংলাদেশের সময়সূচি অগ্রাধিকার পাবে।</p>
+          {timingsLoading ? (
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]" />
+              <div className="h-28 animate-pulse rounded-2xl bg-white/[0.06]" />
+            </div>
+          ) : timingsError ? (
+            <div className="mt-5 rounded-xl border border-amber-200/15 bg-amber-200/[0.05] p-4 text-sm text-amber-100/75">
+              {timingsError}
+              <button type="button" onClick={() => setTimingsReload((value) => value + 1)} className="ml-2 underline">আবার চেষ্টা</button>
+            </div>
+          ) : timings && (
+            <>
+              <div className="mt-5 rounded-2xl border border-indigo-200/15 bg-gradient-to-r from-indigo-400/[0.10] via-white/[0.025] to-emerald-400/[0.08] p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-100/60">Current prayer · এখন চলছে</p>
+                    <p className="mt-1 text-2xl font-black text-white sm:text-3xl">
+                      {prayerState.current ? `${prayerState.current.label} ওয়াক্ত` : "ওয়াক্ত নির্ধারণ হচ্ছে"}
+                    </p>
+                    <p className="mt-1 text-[11px] text-white/45">
+                      {prayerState.next ? `পরবর্তী ওয়াক্ত: ${prayerState.next.label} · ${formatTime(timings.today.timings[prayerState.next.key])}` : "পরবর্তী ওয়াক্তের সময় পাওয়া যাচ্ছে না"}
+                    </p>
+                  </div>
+                  <div className="min-w-[150px] rounded-xl border border-white/10 bg-black/20 px-4 py-3 text-center">
+                    <p className="text-[10px] font-semibold text-white/45">পরবর্তী ওয়াক্ত শুরু হতে বাকি</p>
+                    <p className="mt-1 text-2xl font-black tabular-nums text-white">
+                      {formatPrayerCountdown(prayerState.next?.at ?? null, now)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {forbiddenPrayerWindow ? (
+                <div role="status" aria-live="polite" className="mt-3 flex items-start gap-3 rounded-2xl border border-red-400/40 bg-red-500/15 p-4 text-red-100 shadow-lg shadow-red-950/20">
+                  <span className="mt-1 h-3 w-3 shrink-0 animate-pulse rounded-full bg-red-500 shadow-[0_0_14px_rgba(239,68,68,0.9)]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-black">এখন নামাজের নিষিদ্ধ / সতর্ক সময়: {forbiddenPrayerWindow.title}</p>
+                    <p className="mt-1 text-xs leading-5 text-red-100/75">{forbiddenPrayerWindow.detail}</p>
+                    <p className="mt-1 text-[10px] font-semibold text-red-100/65">সময়সীমা শেষ হতে বাকি: {formatPrayerCountdown(forbiddenPrayerWindow.endsAt, now)}</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-300/15 bg-emerald-300/[0.045] px-3 py-2.5 text-xs text-emerald-100/75">
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.65)]" />
+                  বর্তমানে গণনা করা নিষিদ্ধ সময় চলছে না।
+                </div>
+              )}
+
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <div className="rounded-2xl border border-sky-300/15 bg-gradient-to-br from-sky-400/[0.10] to-white/[0.025] p-4">
+                  <p className="text-xs font-semibold text-sky-100/60">সাহরির শেষ সময় · ফজর</p>
+                  <p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Fajr)}</p>
+                  <p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p>
+                </div>
+                <div className="rounded-2xl border border-orange-300/15 bg-gradient-to-br from-orange-400/[0.10] to-white/[0.025] p-4">
+                  <p className="text-xs font-semibold text-orange-100/60">ইফতারের সময় · মাগরিব</p>
+                  <p className="mt-2 text-2xl font-black text-white sm:text-3xl">{formatTime(timings.today.timings.Maghrib)}</p>
+                  <p className="mt-1 text-[10px] text-white/35">{selectedUpazila?.bn || selectedDistrict?.bn} · {timings.today.readable || formatDhakaDate()}</p>
+                </div>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                {[{ key: "Fajr", label: "ফজর" }, { key: "Dhuhr", label: "যোহর" }, { key: "Asr", label: "আসর" }, { key: "Maghrib", label: "মাগরিব" }, { key: "Isha", label: "ইশা" }].map((prayer) => {
+                  const isCurrentPrayer = prayerState.current?.key === prayer.key;
+                  return (
+                    <div key={prayer.key} className={`rounded-xl border px-3 py-3 transition-colors ${isCurrentPrayer ? "border-emerald-300/35 bg-emerald-300/[0.09]" : "border-white/[0.07] bg-black/15"}`}>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-[10px] text-white/55">{prayer.label}</p>
+                        {isCurrentPrayer && <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />}
+                      </div>
+                      <p className="mt-1 text-sm font-black tabular-nums text-white">{formatTime(timings.today.timings[prayer.key as keyof Timings])}</p>
+                      {isCurrentPrayer && <p className="mt-1 text-[9px] font-bold text-emerald-200">চলছে</p>}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-sky-200/10 bg-sky-200/[0.045] p-4">
+                  <div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-sky-100/75">পরবর্তী সাহরির শেষ সময়</p><span className="text-[10px] text-white/35">ফজর</span></div>
+                  <p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextFajrAt, now)}</p>
+                  <p className="mt-1 text-[10px] text-white/40">{nextFajrAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextFajrAt) : "সময় পাওয়া যাচ্ছে না"}</p>
+                </div>
+                <div className="rounded-2xl border border-orange-200/10 bg-orange-200/[0.045] p-4">
+                  <div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-orange-100/75">পরবর্তী ইফতার</p><span className="text-[10px] text-white/35">মাগরিব</span></div>
+                  <p className="mt-2 text-2xl font-black tabular-nums text-white">{formatPrayerCountdown(nextMaghribAt, now)}</p>
+                  <p className="mt-1 text-[10px] text-white/40">{nextMaghribAt ? new Intl.DateTimeFormat("bn-BD", { timeZone: BD_TIME_ZONE, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(nextMaghribAt) : "সময় পাওয়া যাচ্ছে না"}</p>
+                </div>
+              </div>
+            </>
+          )}
+          <p className="mt-4 text-[10px] leading-5 text-white/35">AlAdhan · Karachi calculation method (Fajr/Isha angles)। School parameter শুধু Asr-এর হিসাব বদলায়: Hanafi = 1; Ahle Hadith/Shafi/Maliki/Hanbali = standard = 0। সূর্যোদয়ের পর ১৫ মিনিট, যাওয়ালের আশপাশে ৭ মিনিট এবং আসর সময় থেকে মাগরিব পর্যন্ত সতর্কতা লাল দেখায়। আসর-সংক্রান্ত নিষেধাজ্ঞা প্রকৃতপক্ষে আসরের ফরজ আদায়ের পর; অ্যাপটি নামাজ আদায়ের মুহূর্ত জানে না বলে আসরের সময়সূচিকে আনুমানিক শুরু ধরে সতর্ক করে। উপজেলা কেন্দ্রের স্থানাঙ্কে গণনা করা সময় আনুমানিক; স্থানীয় মসজিদ ও ইসলামিক ফাউন্ডেশন বাংলাদেশের সময়সূচি অগ্রাধিকার পাবে।</p>
           <p className="mt-1 text-[10px] text-white/25">উপজেলার নাম ও স্থানাঙ্ক: Open Admin Data · CC BY 4.0 · api.openadmindata.org</p>
         </div>
 
