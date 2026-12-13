@@ -8,6 +8,7 @@ import { supabase } from "./lib/supabase";
 import Sidebar, { SidebarSection } from "./components/Sidebar";
 import Login from "./components/Login";
 import Dashboard from "./components/Dashboard";
+import WeatherDashboard from "./components/WeatherDashboard";
 import UniversalBrowser from "./components/UniversalBrowser";
 import FavouriteList from "./components/FavouriteList";
 import RatingBoard from "./components/RatingBoard";
@@ -54,6 +55,8 @@ export default function Home() {
     switch (activeSection) {
       case "dashboard":
         return <Dashboard />;
+      case "weather":
+        return <WeatherDashboard />;
       case "browse":
         return <UniversalBrowser />;
       case "watchlist":

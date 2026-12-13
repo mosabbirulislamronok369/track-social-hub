@@ -4,6 +4,7 @@ import { useState, type ReactElement } from "react";
 
 export type SidebarSection =
   | "dashboard"
+  | "weather"
   | "browse"
   | "watchlist"
   | "ratings"
@@ -150,6 +151,7 @@ function IconRamadan() {
 
 const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
+  { id: "weather", label: "Weather", icon: <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]"><path d="M7.5 18.5h9a4.5 4.5 0 000-9h-.6A6 6 0 005 11.2a3.7 3.7 0 002.5 7.3z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/><path d="M8 21l1-1.5M13 21l1-1.5M18 21l1-1.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg> },
   { id: "countdown", label: "Countdown", icon: <IconCountdown /> },
   { id: "islamic", label: "Islamic Track", icon: <IconIslamic /> },
   { id: "browse", label: "Browse", icon: <IconBrowse /> },
