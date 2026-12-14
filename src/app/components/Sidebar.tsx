@@ -4,6 +4,7 @@ import { useState, type ReactElement } from "react";
 
 export type SidebarSection =
   | "dashboard"
+  | "algebra"
   | "weather"
   | "browse"
   | "watchlist"
@@ -151,6 +152,7 @@ function IconRamadan() {
 
 const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: <IconDashboard /> },
+  { id: "algebra", label: "Algebra Calculator", icon: <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]"><rect x="4" y="2.8" width="16" height="18.4" rx="2.2" stroke="currentColor" strokeWidth="1.6"/><rect x="7" y="5.7" width="10" height="3.2" rx=".7" stroke="currentColor" strokeWidth="1.3"/><path d="M7.5 13h1m3 0h1m3 0h1m-9 4h1m3 0h1m3 0h1" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg> },
   { id: "weather", label: "Weather", icon: <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px]"><path d="M7.5 18.5h9a4.5 4.5 0 000-9h-.6A6 6 0 005 11.2a3.7 3.7 0 002.5 7.3z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/><path d="M8 21l1-1.5M13 21l1-1.5M18 21l1-1.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg> },
   { id: "countdown", label: "Countdown", icon: <IconCountdown /> },
   { id: "islamic", label: "Islamic Track", icon: <IconIslamic /> },
