@@ -1,15 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import BangladeshLocationPicker from "./BangladeshLocationPicker";
+import { BANGLADESH_DISTRICTS, BANGLADESH_DIVISIONS } from "../lib/bangladeshDistricts";
+import { loadBangladeshUpazilas, type BangladeshUpazila } from "../lib/bangladeshUpazilas";
 
-type WeatherLocation = {
+export type WeatherLocation = {
   id?: number;
   name: string;
   latitude: number;
   longitude: number;
   country?: string;
   admin1?: string;
+  admin2?: string;
+  admin3?: string;
+  admin4?: string;
   timezone?: string;
+  division?: string;
+  district?: string;
+  upazila?: string;
+  thana?: string;
+  locality?: string;
+  source?: "gps" | "manual" | "search";
+  isCurrentLocation?: boolean;
+  postcode?: string;
+  accuracyMeters?: number;
 };
 
 type GeocodingResponse = { results?: WeatherLocation[] };
@@ -60,7 +75,8 @@ const DEFAULT_LOCATION: WeatherLocation = {
   timezone: "Asia/Dhaka",
 };
 
-const WEATHER_STORAGE_KEY = "tsh-weather-location-v1";
+const WEATHER_STORAGE_KEY = "tsh-weather-location-v2";
+const WEATHER_GPS_SESSION_KEY = "tsh-weather-gps-session-v1";
 
 function describeWeather(code: number, isDay = 1): WeatherDescription {
   if (code === 0) return { label: "Clear sky", icon: isDay ? "☀️" : "🌙", detail: "আকাশ পরিষ্কার" };
@@ -107,7 +123,102 @@ function uvLabel(value: number): string {
 }
 
 function formatLocation(location: WeatherLocation): string {
-  return [location.name, location.admin1, location.country].filter(Boolean).join(", ");
+  const values = [location.locality, location.thana, location.upazila, location.district, location.division, location.name, location.admin1, location.country];
+  const unique = values.filter((value): value is string => Boolean(value?.trim()))
+    .filter((value, index, all) => all.findIndex((other) => other.toLocaleLowerCase() === value.toLocaleLowerCase()) === index);
+  return unique.join(", ") || `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`;
+}
+
+function normalizeAdminName(value: string): string {
+  return value.toLocaleLowerCase("en")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\b(district|division|upazila|zilla|zila)\b/g, "")
+    .replace(/[^a-z0-9\u0980-\u09ff]/g, "");
+}
+
+type ReverseGeocodeResult = {
+  countryName?: string;
+  countryCode?: string;
+  principalSubdivision?: string;
+  city?: string;
+  locality?: string;
+  postcode?: string;
+  plusCode?: string;
+  localityInfo?: { administrative?: Array<{ name?: string; description?: string }> };
+};
+
+async function reverseGeocodeCurrentPosition(
+  latitude: number,
+  longitude: number,
+  knownUpazilas: BangladeshUpazila[],
+  accuracyMeters?: number,
+): Promise<WeatherLocation> {
+  const params = new URLSearchParams({
+    latitude: String(latitude),
+    longitude: String(longitude),
+    localityLanguage: "bn",
+  });
+  // This client-side endpoint is called only after the user explicitly requests GPS location.
+  const response = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?${params.toString()}`, {
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`Location name lookup failed (${response.status}).`);
+  const data = (await response.json()) as ReverseGeocodeResult;
+  const adminNames = [
+    ...(data.localityInfo?.administrative ?? []).map((item) => item.name || item.description || ""),
+    data.principalSubdivision || "",
+    data.city || "",
+    data.locality || "",
+  ].filter(Boolean);
+  const findName = (values: Array<{ en: string; bn: string }>) => {
+    for (const adminName of adminNames) {
+      const target = normalizeAdminName(adminName);
+      const match = values.find((item) => {
+        const en = normalizeAdminName(item.en);
+        const bn = normalizeAdminName(item.bn);
+        return target === en || target === bn || (en.length > 3 && target.includes(en)) || (bn.length > 3 && target.includes(bn));
+      });
+      if (match) return match;
+    }
+    return undefined;
+  };
+  const divisionMatch = findName(BANGLADESH_DIVISIONS);
+  const districtMatch = findName(BANGLADESH_DISTRICTS);
+  const upazilaMatch = knownUpazilas.find((item) => adminNames.some((adminName) => {
+    const target = normalizeAdminName(adminName);
+    return target === normalizeAdminName(item.en) || target === normalizeAdminName(item.bn);
+  }));
+  const knownAdminNames = new Set([
+    ...BANGLADESH_DIVISIONS.flatMap((item) => [normalizeAdminName(item.en), normalizeAdminName(item.bn)]),
+    ...BANGLADESH_DISTRICTS.flatMap((item) => [normalizeAdminName(item.en), normalizeAdminName(item.bn)]),
+    ...knownUpazilas.flatMap((item) => [normalizeAdminName(item.en), normalizeAdminName(item.bn)]),
+  ]);
+  const lowerAdminName = (data.localityInfo?.administrative ?? [])
+    .map((item) => item.name || item.description || "")
+    .reverse()
+    .find((name) => name && !knownAdminNames.has(normalizeAdminName(name))
+      && normalizeAdminName(name) !== normalizeAdminName(data.locality || "")
+      && normalizeAdminName(name) !== normalizeAdminName(data.city || ""));
+  const locality = data.locality?.trim() || data.city?.trim() || "";
+  const redundantLocality = [divisionMatch?.en, divisionMatch?.bn, districtMatch?.en, districtMatch?.bn, upazilaMatch?.en, upazilaMatch?.bn]
+    .some((value) => value && normalizeAdminName(value) === normalizeAdminName(locality));
+  return {
+    name: locality || upazilaMatch?.bn || districtMatch?.bn || data.principalSubdivision || "GPS location",
+    latitude,
+    longitude,
+    country: data.countryName || (data.countryCode === "BD" ? "বাংলাদেশ" : undefined),
+    division: divisionMatch?.bn || data.principalSubdivision || undefined,
+    district: districtMatch?.bn,
+    upazila: upazilaMatch?.bn,
+    thana: lowerAdminName,
+    locality: locality && !redundantLocality ? locality : undefined,
+    postcode: data.postcode,
+    source: "gps",
+    isCurrentLocation: true,
+    accuracyMeters,
+    timezone: "auto",
+  };
 }
 
 function MetricCard({ label, value, hint, icon }: { label: string; value: string; hint: string; icon: string }) {
@@ -163,7 +274,15 @@ export default function WeatherDashboard() {
       setWeather(data);
       setLocation(place);
       setLastUpdated(new Date());
-      try { window.localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(place)); } catch { /* Local storage is optional. */ }
+      try {
+        if (place.source === "gps" || place.isCurrentLocation) {
+          window.sessionStorage.setItem(WEATHER_GPS_SESSION_KEY, JSON.stringify(place));
+          window.localStorage.removeItem(WEATHER_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(place));
+          window.sessionStorage.removeItem(WEATHER_GPS_SESSION_KEY);
+        }
+      } catch { /* Browser storage is optional. */ }
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "আবহাওয়ার তথ্য লোড করা যায়নি। আবার চেষ্টা করো।");
@@ -175,10 +294,18 @@ export default function WeatherDashboard() {
   useEffect(() => {
     let initial = DEFAULT_LOCATION;
     try {
-      const saved = window.localStorage.getItem(WEATHER_STORAGE_KEY);
+      const gpsSaved = window.sessionStorage.getItem(WEATHER_GPS_SESSION_KEY);
+      const manualSaved = window.localStorage.getItem(WEATHER_STORAGE_KEY);
+      const legacySaved = window.localStorage.getItem("tsh-weather-location-v1");
+      const saved = gpsSaved || manualSaved || legacySaved;
       if (saved) {
         const parsed = JSON.parse(saved) as WeatherLocation;
-        if (parsed && Number.isFinite(parsed.latitude) && Number.isFinite(parsed.longitude) && parsed.name) initial = parsed;
+        if (parsed && Number.isFinite(parsed.latitude) && Number.isFinite(parsed.longitude) && parsed.name) {
+          initial = parsed;
+          if (!gpsSaved && !manualSaved) {
+            window.localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(parsed));
+          }
+        }
       }
     } catch { /* Use the default city when saved data is unavailable. */ }
     void loadWeather(initial);
@@ -228,28 +355,47 @@ export default function WeatherDashboard() {
 
   const useMyLocation = () => {
     if (!navigator.geolocation) {
-      setError("এই browser-এ location support নেই। Search করে জায়গা নির্বাচন করো।");
+      setError("এই browser-এ GPS location support নেই। HTTPS page থেকে চেষ্টা করো অথবা জায়গা Search করো।");
       return;
     }
     setLocating(true);
     setError(null);
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const place: WeatherLocation = {
-          name: "Current location",
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          timezone: "auto",
-        };
-        void loadWeather(place).finally(() => setLocating(false));
+        const { latitude, longitude } = position.coords;
+        void (async () => {
+          let place: WeatherLocation = {
+            name: "GPS location",
+            latitude,
+            longitude,
+            country: "বাংলাদেশ",
+            source: "gps",
+            isCurrentLocation: true,
+            accuracyMeters: position.coords.accuracy,
+            timezone: "auto",
+          };
+          let knownUpazilas: BangladeshUpazila[] = [];
+          try { knownUpazilas = await loadBangladeshUpazilas(); } catch { /* Reverse lookup can still show locality and division. */ }
+          try {
+            place = await reverseGeocodeCurrentPosition(latitude, longitude, knownUpazilas, position.coords.accuracy);
+          } catch {
+            // Keep the exact GPS coordinates even when the reverse-geocoding provider is unavailable.
+            place.name = `GPS location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
+          }
+          await loadWeather(place);
+        })().catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : "GPS weather data could not be loaded.");
+        }).finally(() => setLocating(false));
       },
       (geoError) => {
         setLocating(false);
         setError(geoError.code === geoError.PERMISSION_DENIED
-          ? "Location permission দেওয়া হয়নি। Search box দিয়ে শহর নির্বাচন করতে পারো।"
-          : "তোমার location পাওয়া যায়নি। আবার চেষ্টা করো বা শহর Search করো।");
+          ? "Location permission দেওয়া হয়নি। Browser-এর address bar থেকে Location permission Allow করে আবার চেষ্টা করো।"
+          : geoError.code === geoError.TIMEOUT
+            ? "GPS location পেতে সময় বেশি লাগছে। আবার চেষ্টা করো বা নিচের Division/District/Upazila নির্বাচন করো।"
+            : "তোমার GPS location পাওয়া যায়নি। HTTPS connection ও device location চালু আছে কি না দেখো।");
       },
-      { enableHighAccuracy: false, timeout: 12000, maximumAge: 5 * 60 * 1000 },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
     );
   };
 
@@ -329,13 +475,25 @@ export default function WeatherDashboard() {
                 <button
                   type="button"
                   key={`${place.id ?? place.name}-${place.latitude}-${place.longitude}`}
-                  onClick={() => { void loadWeather(place); setSuggestions([]); setQuery(""); }}
+                  onClick={() => { void loadWeather({ ...place, locality: place.name, source: "search" }); setSuggestions([]); setQuery(""); }}
                   className="rounded-xl border border-white/10 bg-black/20 px-4 py-3 text-left transition hover:border-sky-300/40 hover:bg-sky-300/[0.07]"
                 >
                   <span className="block text-sm font-semibold text-white">{place.name}</span>
-                  <span className="mt-1 block text-xs text-white/45">{[place.admin1, place.country].filter(Boolean).join(", ")}</span>
+                  <span className="mt-1 block text-xs text-white/45">{[place.admin4, place.admin3, place.admin2, place.admin1, place.country].filter(Boolean).join(", ")}</span>
                 </button>
               ))}
+            </div>
+          )}
+          <BangladeshLocationPicker onSelectLocation={(place) => {
+            setSuggestions([]);
+            setQuery("");
+            void loadWeather(place);
+          }} />
+          {location.isCurrentLocation && (
+            <div className="mt-3 rounded-xl border border-emerald-300/20 bg-emerald-300/[0.07] px-4 py-3 text-xs text-emerald-100/80">
+              <span className="font-bold text-emerald-200">✓ GPS location detected</span>
+              <span className="ml-2">আবহাওয়া তোমার ডিভাইসের GPS coordinates অনুযায়ী দেখানো হচ্ছে। নামের নির্ভুলতা map data-এর ওপর নির্ভর করে।</span>
+              {location.postcode && <span className="ml-2">Postcode: {location.postcode}</span>}
             </div>
           )}
           {error && <p role="alert" className="mt-3 rounded-xl border border-rose-400/20 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">{error}</p>}
@@ -357,7 +515,8 @@ export default function WeatherDashboard() {
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-100/60">Current weather</p>
                     <h2 className="mt-2 truncate text-xl font-bold text-white sm:text-2xl">{formatLocation(location)}</h2>
-                    <p className="mt-1 text-sm text-white/45">{weather.current.time.replace("T", "  •  ")} ({weather.timezone})</p>
+                    <p className="mt-1 text-sm text-white/45">{weather.current.time.replace("T", "  •  ")} · Local time zone: {weather.timezone}</p>
+                    {location.source === "gps" && <p className="mt-1 text-xs text-emerald-200/65">Device GPS location · estimated accuracy ±{Math.max(1, Math.round(location.accuracyMeters ?? 0))} m</p>}
                   </div>
                   <span className="text-5xl drop-shadow sm:text-6xl" role="img" aria-label={currentDescription.label}>{currentDescription.icon}</span>
                 </div>
