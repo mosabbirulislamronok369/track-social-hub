@@ -8,6 +8,7 @@ import { supabase } from "./lib/supabase";
 import Sidebar, { SidebarSection } from "./components/Sidebar";
 import Login from "./components/Login";
 import Dashboard from "./components/Dashboard";
+import LandCalculator from "./components/LandCalculator";
 import AlgebraCalculator from "./components/AlgebraCalculator";
 import WeatherDashboard from "./components/WeatherDashboard";
 import UniversalBrowser from "./components/UniversalBrowser";
@@ -56,6 +57,8 @@ export default function Home() {
     switch (activeSection) {
       case "dashboard":
         return <Dashboard />;
+      case "land":
+        return <LandCalculator />;
       case "algebra":
         return <AlgebraCalculator />;
       case "weather":
